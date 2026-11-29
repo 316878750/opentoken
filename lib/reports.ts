@@ -25,6 +25,42 @@ export async function dashboard(user: string, tz: string) {
 }
 
 export type TrendDay = {date:string;requests:number;tokens:string;chargedMicros:string};
+export type TrendGranularity = 'day'|'hour';
+export type CallBucket = TrendDay & {
+  start:string; end:string; rpm:number; tpm:number; averageMs:number|null; timedRequests:number;
+};
+
+async function callBuckets(db:PoolClient,user:string,tz:string,firstDay:string,lastDay:string,grain:TrendGranularity) {
+  const {rows} = await db.query<CallBucket>(`WITH days AS (
+    SELECT $3::date+i AS day FROM generate_series(0,$4::date-$3::date) i
+  ), bounds AS (
+    SELECT day, day::timestamp AT TIME ZONE $2 AS midnight,
+      least((day+1)::timestamp AT TIME ZONE $2,now()) AS cutoff FROM days
+  ), buckets AS (
+    SELECT day, start, least(start+interval '1 hour',cutoff) AS finish
+    FROM bounds CROSS JOIN LATERAL generate_series(midnight,cutoff,interval '1 hour') start
+    WHERE $5='hour' AND start<cutoff
+    UNION ALL
+    SELECT day,midnight,cutoff FROM bounds WHERE $5='day' AND midnight<cutoff
+  ), totals AS (
+    SELECT CASE WHEN $5='hour' THEN date_bin(interval '1 hour',u.created_at,b.midnight)
+      ELSE b.midnight END AS start, count(*)::int AS requests,
+      sum(u.input_tokens::bigint+u.output_tokens) FILTER (WHERE u.status='settled') AS tokens,
+      sum(u.charged_micros) FILTER (WHERE u.status='settled') AS charged,
+      avg(u.duration_ms) FILTER (WHERE u.status='settled') AS latency,
+      count(u.duration_ms) FILTER (WHERE u.status='settled')::int AS samples
+    FROM bounds b JOIN gateway.usage_requests u ON u.user_id=$1
+      AND u.created_at>=b.midnight AND u.created_at<b.cutoff GROUP BY 1
+  )
+  SELECT to_char(b.day,'YYYY-MM-DD') AS date,b.start,b.finish AS end,
+    coalesce(t.requests,0) AS requests,coalesce(t.tokens,0)::text AS tokens,
+    coalesce(t.charged,0)::text AS "chargedMicros",
+    (coalesce(t.requests,0)*60.0/extract(epoch FROM b.finish-b.start))::float8 AS rpm,
+    (coalesce(t.tokens,0)*60.0/extract(epoch FROM b.finish-b.start))::float8 AS tpm,
+    t.latency::float8 AS "averageMs",coalesce(t.samples,0) AS "timedRequests"
+  FROM buckets b LEFT JOIN totals t USING(start) ORDER BY b.start`,[user,tz,firstDay,lastDay,grain]);
+  return rows;
+}
 
 async function trendDays(db:Pool|PoolClient,user:string,tz:string,days:7|30) {
   const {rows} = await db.query<TrendDay>(`WITH calendar AS (
@@ -53,7 +89,7 @@ export type UsageFilter = { key_id?:string; request_id?:string; model?:string; s
 export type UsageDay = TrendDay & {inputTokens:string;cachedTokens:string;outputTokens:string;heldMicros:string};
 type ModelUsage = Omit<UsageDay,'date'> & {model:string};
 type RecentUsage = {id:string;model:string;status:string;createdAt:string;chargedMicros:string|null};
-export type DashboardTrend = {items:TrendDay[];models:ModelUsage[];recent:RecentUsage[]};
+export type DashboardTrend = {items:TrendDay[];models:ModelUsage[];recent:RecentUsage[];buckets?:CallBucket[]};
 
 const usageMetrics = `count(*)::int AS requests,
   coalesce(sum(u.input_tokens) FILTER (WHERE u.status='settled'),0)::text AS "inputTokens",
@@ -63,12 +99,14 @@ const usageMetrics = `count(*)::int AS requests,
   coalesce(sum(u.charged_micros) FILTER (WHERE u.status='settled'),0)::text AS "chargedMicros",
   coalesce(sum(u.reserved_micros) FILTER (WHERE u.status IN ('reserved','dispatched','review')),0)::text AS "heldMicros"`;
 
-export async function usageTrend(user:string,tz:string,days:7|30,sources=false) {
-  if (!sources) return {items:await trendDays(store().db,user,tz,days)};
+export async function usageTrend(user:string,tz:string,days:7|30,sources=false,grain?:TrendGranularity) {
+  if (!sources && !grain) return {items:await trendDays(store().db,user,tz,days)};
   return transaction(async tx=>{
     await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
     const items = await trendDays(tx,user,tz,days);
     const args = [user,tz,items[0].date,items[items.length-1].date];
+    const trend = grain ? {items,buckets:await callBuckets(tx,user,tz,items[0].date,items[items.length-1].date,grain)} : {items};
+    if (!sources) return trend;
     const period = `FROM gateway.usage_requests u JOIN gateway.models m ON m.id=u.model_id
       WHERE u.user_id=$1 AND u.created_at >= ($3::date::timestamp AT TIME ZONE $2)
         AND u.created_at < (($4::date+1)::timestamp AT TIME ZONE $2)`;
@@ -77,7 +115,7 @@ export async function usageTrend(user:string,tz:string,days:7|30,sources=false) 
     const {rows:recent} = await tx.query<RecentUsage>(`SELECT u.id,m.code AS model,u.status,u.created_at AS "createdAt",
       u.charged_micros::text AS "chargedMicros" ${period}
       ORDER BY u.created_at DESC,u.id DESC LIMIT 5`,args);
-    return {items,models,recent} satisfies DashboardTrend;
+    return {...trend,models,recent} satisfies DashboardTrend;
   });
 }
 
@@ -106,7 +144,7 @@ export async function usage(user: string, f: UsageFilter,tz:string) {
       WHEN u.status='released' THEN u.reserved_micros END)::text AS "releasedMicros",
     u.input_tokens AS "inputTokens",u.cached_input_tokens AS "cachedTokens",u.output_tokens AS "outputTokens",
     u.created_at AS "createdAt",u.updated_at AS "updatedAt",entry.delta_micros::text AS "ledgerDeltaMicros",
-    u.upstream_request_id AS "upstreamRequestId"
+    u.upstream_request_id AS "upstreamRequestId",u.duration_ms AS "durationMs"
   FROM page u JOIN gateway.api_keys k ON k.id=u.key_id
   LEFT JOIN gateway.wallet_entries entry ON entry.request_id=u.id AND entry.user_id=u.user_id
   ORDER BY u.created_at DESC,u.id DESC`,[...args,f.cursor]);

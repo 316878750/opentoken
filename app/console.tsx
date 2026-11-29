@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import type { DashboardTrend, TrendDay, UsageDay } from '@/lib/reports';
+import type { CallBucket, DashboardTrend, TrendGranularity, UsageDay } from '@/lib/reports';
 import { catalogPrice, guidePath, helpPath, pricingPath, type CatalogSelection } from '@/lib/catalog-display';
 import { callExample, type ExampleLanguage } from '@/lib/call-example';
 
@@ -10,7 +10,7 @@ type KeyPolicy = {expiresAt:string|null;allowedIps:string[]};
 type KeyRow = KeyPolicy & {id:string;name:string;prefix:string;status:string;groupId:string;groupName:string;rpm:number;capMicros:string|null;spentMicros:string;heldMicros:string};
 type KeyOptions = {active:Pick<KeyRow,'id'|'name'|'prefix'|'groupId'|'groupName'>[];groups:{id:string;name:string}[];ipPolicyAvailable:boolean};
 type RequestRow = {id:string;prefix:string;model:string;status:string;reservedMicros:string;releasedMicros:string|null;standardMicros:string|null;
-  chargedMicros:string|null;ledgerDeltaMicros:string|null;inputTokens:number|null;cachedTokens:number|null;outputTokens:number|null;createdAt:string;updatedAt:string;upstreamRequestId:string|null};
+  chargedMicros:string|null;ledgerDeltaMicros:string|null;inputTokens:number|null;cachedTokens:number|null;outputTokens:number|null;createdAt:string;updatedAt:string;durationMs:number|null;upstreamRequestId:string|null};
 type Wallet = {balanceMicros:string;heldMicros:string;refundHeldMicros?:string;availableMicros:string;asOf:string;activeKeys:number;
   requests:number;todayRequests:number;tokens:string;todayTokens:string;chargedMicros:string;standardMicros:string;
   todayChargedMicros:string;reviewCount:number};
@@ -122,7 +122,7 @@ export function Login({selection,pricingModel}:{selection?:CatalogSelection;pric
   </form></main>;
 }
 
-const trendMetrics = {requests:'请求数',tokens:'计费 Token',chargedMicros:'实际扣费'} as const;
+const trendMetrics = {requests:'请求数',tokens:'计费 Token',chargedMicros:'实际扣费',rpm:'RPM',tpm:'TPM',averageMs:'平均响应时间'} as const;
 
 function CostSources({data,tz}:{data:DashboardTrend;tz:string}) {
   const fromDay=data.items[0].date, throughDay=data.items[data.items.length-1].date;
@@ -156,41 +156,58 @@ function CostSources({data,tz}:{data:DashboardTrend;tz:string}) {
 function UsageTrend({tz}:{tz:string}) {
   const [days,setDays] = useState<'7'|'30'>('7');
   const [metric,setMetric] = useState<keyof typeof trendMetrics>('requests');
-  const {data,error,refresh} = useData<DashboardTrend>('/api/usage-trend?sources=1&days='+days+'&tz='+encodeURIComponent(tz),15000);
-  const value = (day:TrendDay) => BigInt(day[metric]);
-  const peak = data?.items.reduce((max,day)=>value(day)>max ? value(day) : max,0n) ?? 0n;
-  const format = (amount:bigint) => metric==='chargedMicros' ? money(amount.toString()) : amount.toLocaleString('zh-CN');
-  const hasRequests = data?.items.some(day=>day.requests>0);
+  const [grain,setGrain] = useState<TrendGranularity>('day');
+  const [hourDay,setHourDay] = useState('');
+  const {data,error,refresh} = useData<DashboardTrend>('/api/usage-trend?sources=1&granularity='+grain+'&days='+days+'&tz='+encodeURIComponent(tz),15000);
+  const currentDay=data?.items.some(d=>d.date===hourDay) ? hourDay : data?.items.at(-1)?.date;
+  const buckets=data?.buckets?.filter(b=>grain==='day' || b.date===currentDay) ?? [];
+  const hourFormat=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:tz,timeZoneName:'shortOffset'});
+  const label=(b:CallBucket)=>grain==='day' ? b.date : hourFormat.format(new Date(b.start));
+  const number=(n:number)=>n.toLocaleString('zh-CN',{maximumSignificantDigits:4});
+  const format=(b:CallBucket)=>{
+    if (metric==='chargedMicros') return money(b.chargedMicros);
+    if (metric==='tokens') return BigInt(b.tokens).toLocaleString('zh-CN');
+    if (metric==='averageMs') return b.averageMs===null ? '无耗时样本' : number(b.averageMs)+' ms';
+    return number(b[metric]);
+  };
+  const peak=buckets.reduce<CallBucket|undefined>((best,b)=>b[metric]!==null && (!best || Number(b[metric])>Number(best[metric])) ? b : best,undefined);
+  const hasRequests=buckets.some(b=>b.requests>0);
   return <><section className="panel" aria-labelledby="trend-title">
     <h2 id="trend-title">用量趋势</h2>
     <div className="filters">
       <label>时间范围<select value={days} onChange={e=>setDays(e.target.value==='30' ? '30' : '7')}>
         <option value="7">最近 7 天</option><option value="30">最近 30 天</option>
       </select></label>
+      <label>统计粒度<select value={grain} onChange={e=>setGrain(e.target.value==='hour'?'hour':'day')}>
+        <option value="day">按日</option><option value="hour">按小时</option></select></label>
+      {grain==='hour' && data && <label>查看日期<select value={currentDay} onChange={e=>setHourDay(e.target.value)}>
+        {data.items.map(d=><option key={d.date}>{d.date}</option>)}</select></label>}
       <label>指标<select value={metric} onChange={e=>setMetric(e.target.value as keyof typeof trendMetrics)}>
-        <option value="requests">请求数</option><option value="tokens">计费 Token</option><option value="chargedMicros">实际扣费</option>
+        {Object.entries(trendMetrics).map(([key,title])=><option key={key} value={key}>{title}</option>)}
       </select></label>
       <button type="button" onClick={refresh}>刷新趋势</button>
     </div>
     <ErrorNote error={error} />
-    {data ? hasRequests ? <>
-      <p className="muted trend-summary">时区 {tz} · 单日峰值 {format(peak)}</p>
-      <div className="trend-chart" aria-hidden="true">{data.items.map(day=>
-        <div key={day.date} title={day.date+' · '+trendMetrics[metric]+' '+format(value(day))}
-          style={{height:(peak>0n ? Number(value(day)*10000n/peak)/100 : 0)+'%'}} />)}</div>
-      <div className="trend-dates" aria-hidden="true">
-        <span>{data.items[0]?.date}</span><span>{data.items.at(-1)?.date}</span>
-      </div>
+    <p className="muted">按请求创建时间归入 {tz} 的日期。RPM 为全部已记录请求数除以区间分钟数，TPM 为已结算输入与输出 Token 之和除以相同分钟数。当前区间按已过时间计算。</p>
+    <p className="muted">平均响应时间只计有耗时记录的已结算请求，从网关开始准备预占到写入结算时计时，流式调用包含生成过程。失败和待核对请求计入请求数。</p>
+    {data ? <>
+      {hasRequests ? <><p className="muted trend-summary">{grain==='day'?'单日':'小时'}峰值 · {peak?format(peak):'无耗时样本'}</p>
+        <div className="trend-chart" aria-hidden="true">{buckets.map(b=>
+          <div key={b.start} title={label(b)+' · '+trendMetrics[metric]+' '+format(b)}
+            style={{height:(peak && Number(peak[metric])>0 ? Number(b[metric])/Number(peak[metric])*100 : 0)+'%'}} />)}</div>
+        <div className="trend-dates" aria-hidden="true"><span>{label(buckets[0])}</span><span>{label(buckets[buckets.length-1])}</span></div>
+      </> : <p className="muted trend-summary">这段时间没有请求。</p>}
       <details className="trend-details">
-        <summary>查看按日明细</summary>
-        <div className="table-wrap"><table><thead><tr><th scope="col">日期</th><th scope="col">请求数</th>
-          <th scope="col">计费 Token</th><th scope="col">实际扣费</th></tr></thead>
-          <tbody>{data.items.map(day=><tr key={day.date}><th scope="row">{day.date}</th>
-            <td>{day.requests.toLocaleString('zh-CN')}</td><td>{BigInt(day.tokens).toLocaleString('zh-CN')}</td>
-            <td>{money(day.chargedMicros)}</td></tr>)}</tbody></table></div>
+        <summary>查看按{grain==='day'?'日':'小时'}明细</summary>
+        <div className="table-wrap"><table className="phone-records"><thead><tr>
+          {[grain==='day'?'日期':'小时','请求数','计费 Token','实际扣费','RPM','TPM','平均响应时间','耗时样本'].map(title=><th key={title} scope="col">{title}</th>)}
+          </tr></thead><tbody>{buckets.map(b=><tr key={b.start}><th scope="row">{label(b)}</th>
+            <td data-label="请求数">{b.requests}</td><td data-label="计费 Token">{BigInt(b.tokens).toLocaleString('zh-CN')}</td>
+            <td data-label="实际扣费">{money(b.chargedMicros)}</td><td data-label="RPM">{number(b.rpm)}</td><td data-label="TPM">{number(b.tpm)}</td>
+            <td data-label="平均响应时间">{b.averageMs===null?'—':number(b.averageMs)+' ms'}</td><td data-label="耗时样本">{b.timedRequests}</td>
+          </tr>)}</tbody></table></div>
       </details>
-    </> : <p className="muted trend-summary">这段时间没有请求。</p> :
-      !error && <p className="muted trend-summary">正在读取趋势…</p>}
+    </> : !error && <p className="muted trend-summary">正在读取趋势…</p>}
   </section>{data && <CostSources data={data} tz={tz}/>}</>;
 }
 
@@ -802,6 +819,7 @@ export function Usage({tz:siteZone}:{tz:string}) {
         {row.status==='review' && <p className="review-note">费用待核对。预占额度暂时保留，核对完成后会显示最终扣费和释放金额。</p>}
         {(row.status==='reserved' || row.status==='dispatched') && <p className="muted">请求处理中，结算后会显示实际扣费和释放金额。</p>}
         {row.status==='released' && <p>本次请求已结束，预占额度已全部释放。</p>}
+        <p>网关响应时间 {row.durationMs==null?'未记录':row.durationMs+' ms'}</p>
         <p className="muted">最近更新 {new Date(row.updatedAt).toLocaleString('zh-CN',{timeZone:tz})}</p>
       </details>) : <p>{filter.request_id ? '没有找到这笔请求。请核对当前账号和响应中的 OpenToken 请求 ID。' :
         <>没有符合条件的请求。可清空筛选，或按<a href="/keys#connection-guide">接入示例</a>发起首次调用。</>}</p>}

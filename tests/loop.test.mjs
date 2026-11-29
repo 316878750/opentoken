@@ -34,6 +34,7 @@ const identities = new Map([['pilot-a@example.test',primary],['pilot-b@example.t
   ['key-manager@example.test','30000000-0000-4000-8000-000000000017'],
   ['usage-report@example.test','30000000-0000-4000-8000-000000000018'],
   ['cost-sources@example.test','30000000-0000-4000-8000-000000000019'],
+  ['call-metrics@example.test','30000000-0000-4000-8000-000000000123'],
   ['key-access@example.test','30000000-0000-4000-8000-000000000020']]);
 const trialCodes = {contest:'',funding:'',expired:'otc_'+'C'.repeat(32),voided:''};
 const upstreamEnv = {
@@ -1276,6 +1277,80 @@ test('dashboard model costs and recent bills reconcile to usage for the selected
     tokens:'64',chargedMicros:'16',heldMicros:'1648'});
   assert.equal(month.models[0].chargedMicros,'750000');
   assert.equal(month.recent.length,5);
+});
+
+test('dashboard call metrics reconcile hourly and daily buckets to individual durations and usage',async()=>{
+  const signIn=async email=>(await request('/api/session/login',loginPayload(email))).headers.get('set-cookie').split(';')[0];
+  const sessionOverride=await signIn('call-metrics@example.test');
+  const mine=(path,options={})=>request(path,{sessionOverride,...options});
+  const report=async(granularity,tz,days=7)=>{
+    const r=await mine('/api/usage-trend?'+new URLSearchParams({granularity,tz,days,sources:'1'}));
+    assert.equal(r.status,200);return r.data;
+  };
+  const empty=await report('hour','UTC');
+  assert.ok(empty.buckets.length>=144);
+  assert.ok(empty.buckets.every(b=>b.requests===0 && b.rpm===0 && b.tpm===0 && b.averageMs===null && b.timedRequests===0));
+  assert.equal((await mine('/api/usage-trend?granularity=minute')).status,400);
+
+  const credit=await withDatabaseOwner(()=>redeemCommand(admin,['issue','3',new Date(Date.now()+3600000).toISOString()]));
+  await mine('/api/redeem',{method:'POST',body:{code:credit.code}});
+  const rate=(await mine('/api/catalog')).data.rates.find(r=>r.model==='compatible-chat');
+  const {data:key}=await mine('/api/keys',{method:'POST',body:{name:'metrics fixture',rpm:20,groupId:rate.groupId}});
+  const midnight=new Date();
+  midnight.setUTCDate(midnight.getUTCDate()-2);
+  midnight.setUTCHours(16,0,0,0); // Shanghai local midnight.
+  const timestamp=minutes=>new Date(midnight.getTime()+minutes*60000).toISOString();
+  let settledId;
+  for(const [offset,duration,review] of [[-1,320,false],[-30,0,false],[-12,null,false],[0,null,true]]){
+    const r=await request('/v1/chat/completions',{method:'POST',session:false,token:key.secret,
+      body:{model:rate.model,messages:[{role:'user',content:review?'fixture uncertain':'metrics fixture'}],max_completion_tokens:16}});
+    assert.equal(r.status,review?503:200);
+    const id=review?r.data.error.request_id:r.data.id;
+    if(!review) settledId=id;
+    await database.query('UPDATE gateway.usage_requests SET created_at=$2,duration_ms=$3 WHERE id=$1',[id,timestamp(offset),duration]);
+  }
+  await database.query(`INSERT INTO gateway.usage_requests(user_id,key_id,group_id,model_id,rate_id,upstream_model_snapshot,
+    reserved_micros,status,created_at,finalized_at,terminal_reason)
+    SELECT user_id,key_id,group_id,model_id,rate_id,upstream_model_snapshot,0,'released',$2::timestamptz,$2,'upstream_rejected'
+    FROM gateway.usage_requests WHERE id=$1`,[settledId,timestamp(1)]);
+  const details=(await mine('/api/usage?key_id='+key.id)).data.items;
+  assert.deepEqual(details.map(r=>r.status),['released','review','settled','settled','settled']);
+  for(const [tz,days] of [['UTC',7],['Asia/Shanghai',30],['Asia/Kathmandu',7]]){
+    for(const grain of ['day','hour']){
+      const {items,buckets}=await report(grain,tz,days);
+      assert.equal(items.length,days);
+      assert.equal(buckets.reduce((sum,b)=>sum+b.requests,0),details.length);
+      for(const b of buckets.filter(b=>b.requests)){
+        const start=Date.parse(b.start),end=Date.parse(b.end);
+        const rows=details.filter(r=>Date.parse(r.createdAt)>=start && Date.parse(r.createdAt)<end);
+        const paid=rows.filter(r=>r.status==='settled');
+        const tokens=paid.reduce((sum,r)=>sum+r.inputTokens+r.outputTokens,0);
+        const durations=paid.map(r=>r.durationMs).filter(ms=>ms!==null);
+        assert.equal(b.requests,rows.length);assert.equal(b.tokens,String(tokens));
+        assert.equal(b.chargedMicros,String(paid.reduce((sum,r)=>sum+BigInt(r.chargedMicros),0n)));
+        assert.equal(b.timedRequests,durations.length);
+        assert.equal(b.averageMs,durations.length?durations.reduce((sum,ms)=>sum+ms,0)/durations.length:null);
+        const minutes=(end-start)/60000;
+        assert.ok(Math.abs(b.rpm-rows.length/minutes)<1e-10);
+        assert.ok(Math.abs(b.tpm-tokens/minutes)<1e-10);
+      }
+      for(const day of items){
+        const same=buckets.filter(b=>b.date===day.date);
+        assert.equal(same.reduce((sum,b)=>sum+b.requests,0),day.requests);
+        assert.equal(same.reduce((sum,b)=>sum+BigInt(b.tokens),0n),BigInt(day.tokens));
+      }
+      if(tz==='Asia/Shanghai' && grain==='hour'){
+        const busy=buckets.filter(b=>b.requests);
+        assert.equal(busy.length,2);assert.notEqual(busy[0].date,busy[1].date);
+        assert.deepEqual(busy.map(b=>[b.requests,b.timedRequests,b.averageMs]),[[3,2,160],[2,0,null]]);
+      }
+    }
+  }
+  const other=await signIn('pilot-b@example.test');
+  const foreign=await request('/api/usage-trend?days=7&tz=UTC&granularity=hour',{sessionOverride:other});
+  const theirDetail=await request('/api/usage?key_id='+key.id,{sessionOverride:other});
+  assert.deepEqual(theirDetail.data.items,[]);
+  assert.ok(foreign.data.buckets.every(b=>b.requests===0));
 });
 
 async function stripeEvent(type,object,{id='evt_'+crypto.randomUUID().replaceAll('-',''),live=false,valid=true}={}) {

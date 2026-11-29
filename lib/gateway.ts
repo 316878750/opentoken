@@ -101,6 +101,7 @@ export async function createKey(user: string, name: string, groupId: string, rpm
 
 const keyListQuery = `SELECT k.id,k.name,k.public_prefix AS prefix,k.status,g.id AS "groupId",g.name AS "groupName",
     k.rpm_limit AS rpm,k.spend_cap_micros::text AS "capMicros",k.spent_micros::text AS "spentMicros",k.held_micros::text AS "heldMicros",
+    (k.spend_cap_micros-k.spent_micros-k.held_micros)::text AS "remainingMicros",
     k.expires_at AS "expiresAt",to_json(k.allowed_ips) AS "allowedIps"
     FROM gateway.api_keys k JOIN gateway.pricing_groups g ON g.id=k.group_id
     WHERE k.user_id=$1`;

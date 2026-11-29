@@ -133,6 +133,9 @@ async function verifyCalls(page,base,edge,secret,key) {
     data:{model:'mock-text',messages:[{role:'user',content:'A local demo'}],max_completion_tokens:128,stream}});
   const before=await snapshot();
   assert.deepEqual(before,{balance:'10000000',held:'0',spent:'0',keyHeld:'0',usage:0,entries:0});
+  await key.getByRole('button',{name:'额度详情'}).click();
+  const quota=key.locator('dl');
+  assert.deepEqual(await quota.locator('dd').allTextContents(),['USD 4.00','USD 0.00','USD 0.00','USD 4.00']);
   const nonce=crypto.randomUUID();
   const pending=call(nonce);
   let held;
@@ -143,6 +146,8 @@ async function verifyCalls(page,base,edge,secret,key) {
     await sleep(80);
   } while (Date.now()<deadline);
   assert.deepEqual([held.balanceMicros,held.heldMicros,held.availableMicros],['10000000','2000000','8000000']);
+  await quota.locator('dt').filter({hasText:'在途预占'}).locator('+ dd').filter({hasText:/^USD 2\.00$/}).waitFor();
+  assert.deepEqual(await quota.locator('dd').allTextContents(),['USD 4.00','USD 0.00','USD 2.00','USD 2.00']);
   const duplicate=await call(nonce);
   assert.equal(duplicate.status(),409);
   const result=await pending;
@@ -153,6 +158,8 @@ async function verifyCalls(page,base,edge,secret,key) {
   const {error}=await duplicate.json();
   assert.deepEqual([error.code,error.request_id],['duplicate_request',id]);
   const settled=await snapshot();
+  await quota.getByText('USD 3.25',{exact:true}).waitFor();
+  assert.deepEqual(await quota.locator('dd').allTextContents(),['USD 4.00','USD 0.75','USD 0.00','USD 3.25']);
   assert.deepEqual(settled,{balance:'9250000',held:'0',spent:'750000',keyHeld:'0',usage:1,entries:1});
   const {items:[bill]}=await get('/api/usage?request_id='+id);
   assert.deepEqual([bill.id,bill.status,bill.reservedMicros,bill.chargedMicros,bill.releasedMicros,bill.ledgerDeltaMicros],
@@ -176,6 +183,9 @@ async function verifyCalls(page,base,edge,secret,key) {
 
 async function verifyReports(page,base,{id,bill}) {
   await page.goto(base+'/dashboard');
+  const limits=page.getByRole('region',{name:'账号限额与用量'});
+  await limits.waitFor();
+  assert.deepEqual(await limits.locator('dd').allTextContents(),['1','未配置','2','未配置','2']);
   const panel=page.getByRole('region',{name:'用量趋势'});
   const [hourly]=await Promise.all([
     page.waitForResponse(r=>new URL(r.url()).pathname==='/api/usage-trend' && new URL(r.url()).searchParams.get('granularity')==='hour'),

@@ -7,6 +7,7 @@ export async function dashboard(user: string, tz: string) {
     SELECT date_trunc('day',now() AT TIME ZONE $2) AT TIME ZONE $2 AS today
   ), totals AS (
     SELECT count(*)::int AS requests,
+      count(*) FILTER (WHERE created_at>=now()-interval '60 seconds')::int AS "requestsLastMinute",
       count(*) FILTER (WHERE created_at>=today)::int AS "todayRequests",
       coalesce(sum(input_tokens+output_tokens) FILTER (WHERE status='settled'),0)::text AS tokens,
       coalesce(sum(input_tokens+output_tokens) FILTER (WHERE status='settled' AND created_at>=today),0)::text AS "todayTokens",
@@ -15,12 +16,16 @@ export async function dashboard(user: string, tz: string) {
       coalesce(sum(charged_micros) FILTER (WHERE status='settled' AND created_at>=today),0)::text AS "todayChargedMicros",
       count(*) FILTER (WHERE status='review')::int AS "reviewCount"
     FROM gateway.usage_requests CROSS JOIN boundary WHERE user_id=$1
+  ), keys AS (
+    SELECT count(*)::int AS "occupiedKeySlots",
+      count(*) FILTER (WHERE expires_at IS NULL OR expires_at>now())::int AS "activeKeys"
+    FROM gateway.api_keys WHERE user_id=$1 AND status='active'
   )
   SELECT balance_micros::text AS "balanceMicros",held_micros::text AS "heldMicros",refund_held_micros::text AS "refundHeldMicros",
     (balance_micros-held_micros-refund_held_micros)::text AS "availableMicros",now() AS "asOf",
-    (SELECT count(*)::int FROM gateway.api_keys WHERE user_id=$1 AND status='active'
-      AND (expires_at IS NULL OR expires_at>clock_timestamp())) AS "activeKeys",totals.*
-  FROM gateway.wallets CROSS JOIN totals WHERE user_id=$1`,[user,tz]);
+    keys.*,limits.rpm AS "accountRpmLimit",limits.active_keys AS "keySlotLimit",totals.*
+  FROM gateway.wallets CROSS JOIN totals CROSS JOIN keys
+  LEFT JOIN gateway.sandbox_billing_limits($1) limits ON true WHERE user_id=$1`,[user,tz]);
   return row;
 }
 

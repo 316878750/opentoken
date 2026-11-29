@@ -32,6 +32,8 @@ const identities = new Map([['pilot-a@example.test',primary],['pilot-b@example.t
   ['delete@example.test',deleteUser],['audit-credit@example.test',auditCreditUser],['settings-operator@example.test','30000000-0000-4000-8000-000000000015'],
   ['release-fixture@example.test','30000000-0000-4000-8000-000000000016'],
   ['key-manager@example.test','30000000-0000-4000-8000-000000000017'],
+  ['quota-owner@example.test','30000000-0000-4000-8000-000000000132'],
+  ['quota-other@example.test','30000000-0000-4000-8000-000000000133'],
   ['usage-report@example.test','30000000-0000-4000-8000-000000000018'],
   ['cost-sources@example.test','30000000-0000-4000-8000-000000000019'],
   ['call-metrics@example.test','30000000-0000-4000-8000-000000000123'],
@@ -452,6 +454,67 @@ test('key limit edits respect spent plus in-flight holds and govern the next gat
     ['2000000','750000','1250000','-750000']);
   const wallet=(await mine('/api/dashboard')).data;
   assert.deepEqual([wallet.balanceMicros,wallet.heldMicros],['5750000','0']);
+});
+
+test('13.2 quota usage matches admission, held and settled funds, and account isolation',async t=>{
+  const signIn=async email=>(await request('/api/session/login',loginPayload(email))).headers.get('set-cookie').split(';')[0];
+  const owner=await signIn('quota-owner@example.test'),other=await signIn('quota-other@example.test');
+  const mine=(path,options={})=>request(path,{sessionOverride:owner,...options});
+  const dash=async()=> (await mine('/api/dashboard')).data;
+  const groupId=(await mine('/api/catalog')).data.rates.find(r=>r.model==='mock-text').groupId;
+  const issue=async(name,capMicros,rpm=30)=>{
+    const r=await mine('/api/keys',{method:'POST',body:{name,groupId,capMicros,rpm}});assert.equal(r.status,201);return r.data;
+  };
+  const key=await issue('Quota boundary','2000000'),second=await issue('Same account',null);
+  const credit=await withDatabaseOwner(()=>redeemCommand(admin,['issue','10.00',new Date(Date.now()+3600000).toISOString()]));
+  assert.equal((await mine('/api/redeem',{method:'POST',body:{code:credit.code}})).status,200);
+  const patch=body=>mine('/api/keys/'+key.id,{method:'PATCH',body});
+  const lookup=async(k)=>(await mine('/api/keys?q='+k.prefix)).data.items[0];
+  const call=k=>request('/v1/chat/completions',{method:'POST',session:false,token:k.secret,
+    body:{model:'mock-text',messages:[{role:'user',content:'Quota acceptance'}],max_completion_tokens:128}});
+  const snapshot=async()=>{
+    const d=await dash(),k=await lookup(key);
+    return [d.balanceMicros,d.heldMicros,d.requestsLastMinute,d.requests,k.spentMicros,k.heldMicros,k.remainingMicros,
+      (await mine('/api/wallet/entries?kind=usage')).data.items.length];
+  };
+  const noTier=await dash();assert.deepEqual([noTier.accountRpmLimit,noTier.keySlotLimit],[null,null]);
+  assert.equal((await lookup(second)).remainingMicros,null);
+  await withDatabaseOwner(()=>database.query('INSERT INTO gateway.stripe_sandbox(enabled) VALUES(true)'));
+  t.after(()=>withDatabaseOwner(()=>database.query('DELETE FROM gateway.stripe_sandbox')));
+  const expiring=await issue('Expired slot',null);
+  await database.query('UPDATE gateway.api_keys SET expires_at=now() WHERE id=$1',[expiring.id]);
+  const baseTier=await dash();
+  assert.deepEqual([baseTier.accountRpmLimit,baseTier.keySlotLimit,baseTier.occupiedKeySlots,baseTier.activeKeys],[10,5,3,2]);
+  const pending=call(key);
+  for(let i=0;i<65 && (await lookup(key)).heldMicros==='0';i++)await sleep(50);
+  const held=await snapshot();
+  assert.deepEqual(held,['10000000','2000000',1,1,'0','2000000','0',0]);
+  const overCap=await call(key);
+  assert.deepEqual([overCap.status,overCap.data.error.code],[402,'key_budget_exceeded']);
+  assert.deepEqual(await snapshot(),held);
+  const paid=await pending;assert.equal(paid.status,200);
+  const settled=await snapshot();
+  assert.deepEqual(settled,['9250000','0',1,1,'750000','0','1250000',1]);
+  const bill=(await mine('/api/usage?request_id='+paid.data.id)).data.items[0];
+  assert.deepEqual([bill.reservedMicros,bill.chargedMicros,bill.releasedMicros,bill.ledgerDeltaMicros],['2000000','750000','1250000','-750000']);
+  assert.equal((await patch({rpm:1,capMicros:null})).status,200);
+  const unlimited=await snapshot(),keyDenied=await call(key);
+  assert.deepEqual([keyDenied.status,keyDenied.data.error.code],[429,'rate_limit']);
+  assert.deepEqual(await snapshot(),unlimited);
+  // Nine additional admissions in the window; the tenth historical fixture is outside it.
+  await database.query(`INSERT INTO gateway.usage_requests(user_id,key_id,group_id,model_id,rate_id,upstream_model_snapshot,
+      reserved_micros,status,created_at,finalized_at,terminal_reason)
+    SELECT user_id,key_id,group_id,model_id,rate_id,upstream_model_snapshot,0,'released',
+      now()-(CASE WHEN i=10 THEN 61 ELSE 1 END)*interval '1 second',now(),'upstream_rejected'
+    FROM gateway.usage_requests CROSS JOIN generate_series(1,10) i WHERE id=$1`,[paid.data.id]);
+  const full=await snapshot();assert.equal(full[2],10);assert.equal(full[3],11);
+  const accountDenied=await call(second);
+  assert.deepEqual([accountDenied.status,accountDenied.data.error.code],[429,'account_rate_limit']);
+  assert.deepEqual(await snapshot(),full);
+  const foreign=(await request('/api/dashboard',{sessionOverride:other})).data;
+  assert.deepEqual([foreign.requestsLastMinute,foreign.occupiedKeySlots,foreign.heldMicros],[0,0,'0']);
+  assert.deepEqual((await request('/api/keys?q='+key.prefix,{sessionOverride:other})).data.items,[]);
+  assert.deepEqual((await request('/api/usage?request_id='+paid.data.id,{sessionOverride:other})).data.items,[]);
 });
 
 test('public readiness checks PostgreSQL and Auth without disclosing service configuration', async () => {
@@ -2207,6 +2270,8 @@ test('Stripe sandbox subscription reflects authoritative status and protects the
   assert.equal((await record()).periodEnd,renewed.periodEnd);
   assert.equal((await request('/api/billing',{sessionOverride})).data.invoices.length,1);
   assert.equal((await request('/api/billing',{sessionOverride})).data.limits.rpm,60);
+  const proDashboard=(await request('/api/dashboard',{sessionOverride})).data;
+  assert.deepEqual([proDashboard.accountRpmLimit,proDashboard.keySlotLimit],[60,20]);
   assert.equal((await request('/api/dashboard',{sessionOverride})).data.balanceMicros,beforeRenewal.balanceMicros);
   assert.equal(await stripeEvent('invoice.payment_failed',{parent:{subscription_details:{subscription}}}),200);
   assert.equal((await record()).subscriptionStatus,'past_due');

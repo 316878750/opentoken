@@ -8,12 +8,13 @@ import { ccSwitchImportUrl } from '@/lib/cc-switch';
 
 type Rate = {groupId:string;groupName:string;model:string;maxContextTokens:number;maxOutputTokens:number;inputMicros:string;cacheMicros:string;outputMicros:string;multiplierBps:number;upstream:'mock'|'openai'|'compatible';streaming:boolean};
 type KeyPolicy = {expiresAt:string|null;allowedIps:string[]};
-type KeyRow = KeyPolicy & {id:string;name:string;prefix:string;status:string;groupId:string;groupName:string;rpm:number;capMicros:string|null;spentMicros:string;heldMicros:string};
+type KeyRow = KeyPolicy & {id:string;name:string;prefix:string;status:string;groupId:string;groupName:string;rpm:number;capMicros:string|null;spentMicros:string;heldMicros:string;remainingMicros:string|null};
 type GuideKey = Pick<KeyRow,'id'|'name'|'prefix'|'groupId'|'groupName'> & {ipRestricted:boolean};
 type KeyOptions = {active:GuideKey[];groups:{id:string;name:string}[];ipPolicyAvailable:boolean;ingressBaseUrl:string|null};
 type RequestRow = {id:string;prefix:string;model:string;status:string;reservedMicros:string;releasedMicros:string|null;standardMicros:string|null;
   chargedMicros:string|null;ledgerDeltaMicros:string|null;inputTokens:number|null;cachedTokens:number|null;outputTokens:number|null;createdAt:string;updatedAt:string;durationMs:number|null;upstreamRequestId:string|null};
 type Wallet = {balanceMicros:string;heldMicros:string;refundHeldMicros?:string;availableMicros:string;asOf:string;activeKeys:number;
+  requestsLastMinute:number;accountRpmLimit:number|null;occupiedKeySlots:number;keySlotLimit:number|null;
   requests:number;todayRequests:number;tokens:string;todayTokens:string;chargedMicros:string;standardMicros:string;
   todayChargedMicros:string;reviewCount:number};
 type UsagePage = {items:RequestRow[];nextCursor:string|null;days:UsageDay[]};
@@ -242,11 +243,20 @@ export function Dashboard({tz}:{tz:string}) {
           <a href="/keys#connection-guide">查看接入示例</a></li>
       </ol>
     </section>}
+    <section className="panel" aria-labelledby="account-limits"><h2 id="account-limits">账号限额与用量</h2>
+      <dl className="metrics">
+        <div><dt>最近 60 秒请求数</dt><dd>{data.requestsLastMinute}</dd></div>
+        <div><dt>账号 RPM 上限</dt><dd>{data.accountRpmLimit ?? '未配置'}</dd></div>
+        <div><dt>已占用密钥名额</dt><dd>{data.occupiedKeySlots}</dd></div>
+        <div><dt>密钥名额上限</dt><dd>{data.keySlotLimit ?? '未配置'}</dd></div>
+        <div><dt>启用且未到期的密钥</dt><dd>{data.activeKeys}</dd></div>
+      </dl>
+      {data.occupiedKeySlots>data.activeKeys && <p>已到期的启用密钥仍占用名额。可在<a href="/keys">密钥管理</a>中停用或撤销。</p>}
+    </section>
     <section className="panel"><h2>用量与已结算费用</h2><p>统计时区 {tz}</p>
       <dl className="metrics">
         <div><dt>今日 / 累计请求</dt><dd>{data.todayRequests} / {data.requests}</dd></div>
         <div><dt>今日 / 累计计费 Token</dt><dd>{data.todayTokens} / {data.tokens}</dd></div>
-        <div><dt>启用密钥</dt><dd>{data.activeKeys}</dd></div>
         <div><dt>今日实际扣费</dt><dd>{money(data.todayChargedMicros)}</dd></div>
         <div><dt>累计实际扣费</dt><dd>{money(data.chargedMicros)}</dd></div>
         <div><dt>累计标准费用</dt><dd>{money(data.standardMicros)}</dd></div>
@@ -453,14 +463,15 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
   const query = new URLSearchParams({limit:'10'});
   for (const [name,value] of Object.entries(filters)) if (value) query.set(name,value);
   if (cursors.length) query.set('cursor',cursors.at(-1)!);
-  const page = useData<{items:KeyRow[];nextCursor:string|null}>('/api/keys?'+query);
+  const [detailKey,setDetailKey]=useState('');
+  const page = useData<{items:KeyRow[];nextCursor:string|null}>('/api/keys?'+query,detailKey?1200:0);
   const [editing,setEditing] = useState<KeyRow>();
   const [editError,setEditError] = useState('');
   const [saving,setSaving] = useState(false);
   const editDialog = useRef<HTMLDialogElement>(null);
   function refreshKeys() { keys.refresh(); page.refresh(); }
   function filterBy(change:Partial<typeof filters>) {
-    setFilters(previous=>({...previous,...change})); setCursors([]);
+    setFilters(previous=>({...previous,...change})); setCursors([]); setDetailKey('');
   }
   const catalog = useData<{rates:Rate[]}>('/api/catalog');
   const dialog = useRef<HTMLDialogElement>(null);
@@ -671,7 +682,16 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
           <td data-label="状态"><span className="badge">{statusLabel(row.status)}</span>
             {row.expiresAt && <div>{Date.parse(row.expiresAt)<=Date.now()?'已到期':'到期于'} {new Date(row.expiresAt).toLocaleString()}
               {row.status==='active' && Date.parse(row.expiresAt)<=Date.now() && ' · 停用可释放名额'}</div>}
-            {row.allowedIps.length>0 && <div>{row.allowedIps.length} 项 IP 限制</div>}</td><td data-label="额度 / RPM">{row.capMicros===null?'不限':money(row.capMicros)} / {row.rpm}</td>
+            {row.allowedIps.length>0 && <div>{row.allowedIps.length} 项 IP 限制</div>}</td><td data-label="额度 / RPM">
+            {row.capMicros===null?'未配置':money(row.capMicros)} / {row.rpm}
+            <div><button type="button" aria-expanded={detailKey===row.id} aria-controls={'quota-'+row.id}
+              onClick={()=>setDetailKey(detailKey===row.id?'':row.id)}>额度详情</button></div>
+            <dl id={'quota-'+row.id} hidden={detailKey!==row.id}>
+              <dt>累计额度</dt><dd>{row.capMicros===null?'未配置':money(row.capMicros)}</dd>
+              <dt>已消费</dt><dd>{money(row.spentMicros)}</dd>
+              <dt>在途预占</dt><dd>{money(row.heldMicros)}</dd>
+              <dt>剩余额度</dt><dd>{row.remainingMicros===null?'未配置':money(row.remainingMicros)}</dd>
+            </dl></td>
           <td data-label="操作" className="record-wide">{row.status!=='revoked' && <div className="actions">
             {canUse && rate && <a href={guidePath({...rate,keyId:row.id})}>使用此密钥</a>}
             <button onClick={()=>{setEditing(row);setEditError('');editDialog.current?.showModal();}}>编辑</button>
@@ -679,8 +699,8 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
             <button onClick={e => { revokeTrigger.current=e.currentTarget; setRevoke(row); revokeDialog.current?.showModal(); }}>撤销</button></div>}</td></tr>;
         })}</tbody></table>
         : <p>{Object.values(filters).some(Boolean)||cursors.length?'没有匹配的密钥。':'还没有密钥。创建一把密钥即可发起第一次调用。'}</p>}
-      <div className="actions"><button disabled={!cursors.length} onClick={()=>setCursors(cursors.slice(0,-1))}>上一页</button>
-        <span>第 {cursors.length+1} 页</span><button disabled={!page.data?.nextCursor} onClick={()=>setCursors([...cursors,page.data!.nextCursor!])}>下一页</button></div>
+      <div className="actions"><button disabled={!cursors.length} onClick={()=>{setDetailKey('');setCursors(cursors.slice(0,-1));}}>上一页</button>
+        <span>第 {cursors.length+1} 页</span><button disabled={!page.data?.nextCursor} onClick={()=>{setDetailKey('');setCursors([...cursors,page.data!.nextCursor!]);}}>下一页</button></div>
     </section>
     <dialog ref={editDialog} aria-labelledby="edit-key-title" onClose={()=>setEditing(undefined)} onCancel={e=>{if(saving)e.preventDefault();}}>
       <h2 id="edit-key-title">编辑密钥</h2>{editing && <form key={editing.id} onSubmit={saveKey}>

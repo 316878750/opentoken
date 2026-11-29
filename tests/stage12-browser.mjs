@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import {once} from 'node:events';
-import {createServer} from 'node:http';
 import {setTimeout as sleep} from 'node:timers/promises';
 import worker from '../ingress/worker.mjs';
 
 // Exercise the shipped Worker. Its origin transport is pinned to the isolated app.
-async function startIngress(t,base) {
+function startIngress(t,base,server) {
   assert.equal(new URL(base).hostname,'127.0.0.1');
   const localFetch=globalThis.fetch;
   t.mock.method(globalThis,'fetch',(target,init)=>{
@@ -13,7 +11,7 @@ async function startIngress(t,base) {
     assert.equal(url.origin,'https://opentoken-pilot.onrender.com');
     return localFetch(base+url.pathname,{...init,duplex:'half'});
   });
-  const server=createServer(async(req,res)=>{
+  server.on('request',async(req,res)=>{
     try {
       const chunks=[];
       for await (const chunk of req) chunks.push(chunk);
@@ -30,13 +28,10 @@ async function startIngress(t,base) {
       res.end();
     }
   });
-  server.listen(0,'127.0.0.1');
-  await once(server,'listening');
-  t.after(()=>new Promise(resolve=>server.close(resolve)));
   return 'http://127.0.0.1:'+server.address().port;
 }
 
-async function selectAndCreate(page,base,email,password) {
+async function selectAndCreate(page,base,edge,email,password) {
   const response=await page.goto(base+'/');
   const html=await response.text();
   for (const privateField of ['用量分组','multiplierBps','groupId']) assert.ok(!html.includes(privateField));
@@ -76,9 +71,47 @@ async function selectAndCreate(page,base,email,password) {
   await dialog.getByLabel('我已保存密钥').check();
   await dialog.getByRole('button',{name:'查看调用示例'}).click();
   assert.ok((await page.getByLabel('PowerShell 调用示例').innerText()).includes('mock-text'));
+  const plain=await page.request.post(base+'/api/keys',{headers:{origin:base},
+    data:{name:'Unrestricted comparison',groupId,rpm:10}});
+  assert.equal(plain.status(),201);
   await page.reload();
+  const plainRow=page.getByRole('row').filter({hasText:'Unrestricted comparison'});
+  await plainRow.getByRole('link',{name:'使用此密钥'}).click();
+  assert.ok((await page.getByLabel('PowerShell 调用示例').innerText()).includes(base+'/v1/chat/completions'));
   const key=page.getByRole('table',{name:'密钥列表'}).getByRole('row').filter({hasText:secret.slice(0,12)});
   await key.getByText('1 项 IP 限制').waitFor();
+  assert.ok(!(await page.content()).includes(secret));
+  await key.getByRole('link',{name:'使用此密钥'}).click();
+  const selected=new URL(page.url()).searchParams;
+  assert.ok(selected.get('keyId'));
+  assert.equal(selected.get('groupId'),groupId);
+  assert.equal(selected.get('model'),'mock-text');
+  const modelChoice=page.getByLabel(/^调用模型/);
+  await modelChoice.waitFor();
+  const alternate=await modelChoice.locator('option').evaluateAll(options=>options.find(option=>option.value!=='mock-text')?.value);
+  assert.ok(alternate,'fixture has two models in the selected group');
+  for (const model of [alternate,'mock-text']) {
+    await modelChoice.selectOption(model);
+    await page.waitForURL(url=>url.searchParams.get('model')===model);
+    await page.reload();
+    assert.equal(await modelChoice.inputValue(),model);
+    assert.equal(new URL(page.url()).searchParams.get('keyId'),selected.get('keyId'));
+  }
+  assert.ok((await page.getByLabel('PowerShell 调用示例').innerText()).includes(edge+'/v1/chat/completions'));
+  await page.getByText('导入 CC Switch',{exact:true}).click();
+  const input=page.getByLabel('已保存的密钥');
+  assert.equal(await input.getAttribute('type'),'password');
+  await input.fill('mg_'+'x'.repeat(43));
+  await page.getByRole('button',{name:'在 CC Switch 中导入'}).click();
+  await page.getByText('请输入与所选前缀匹配的完整密钥。').waitFor();
+  await page.getByText('导入 CC Switch',{exact:true}).click();
+  await input.waitFor({state:'detached'});
+  await page.getByRole('button',{name:'导入 CC Switch',exact:true}).click();
+  assert.equal(await input.inputValue(),'');
+  await page.getByRole('link',{name:'查看接入帮助与查账说明'}).click();
+  assert.ok((await page.getByLabel('cURL 调用示例').innerText()).includes(edge+'/v1/chat/completions'));
+  await page.getByRole('link',{name:'创建或选择该分组密钥'}).click();
+  assert.equal(new URL(page.url()).searchParams.get('keyId'),selected.get('keyId'));
   assert.ok(!(await page.content()).includes(secret));
   return {secret,key};
 }
@@ -159,9 +192,13 @@ async function verifyReports(page,base,{id,bill}) {
   assert.equal(busy.length,1);
   const [b]=busy;
   assert.ok(Date.parse(b.start)<=Date.parse(bill.createdAt) && Date.parse(bill.createdAt)<Date.parse(b.end));
-  const minutes=(Date.parse(b.end)-Date.parse(b.start))/60000;
+  const elapsed=Date.parse(b.end)-Date.parse(b.start);
   const tokens=bill.inputTokens+bill.outputTokens;
-  assert.ok(Math.abs(b.rpm-1/minutes)<1e-10 && Math.abs(b.tpm-tokens/minutes)<1e-10);
+  // PostgreSQL computes rates at microsecond precision; JSON dates truncate to milliseconds.
+  const endPrecision=b===buckets.at(-1)?1:0;
+  for (const [rate,count] of [[b.rpm,1],[b.tpm,tokens]]) {
+    assert.ok(rate>=count*60000/(elapsed+endPrecision)-1e-12 && rate<=count*60000/elapsed+1e-12);
+  }
   assert.deepEqual([b.requests,b.tokens,b.chargedMicros,b.timedRequests,b.averageMs],[1,String(tokens),'750000',1,bill.durationMs]);
   const format=n=>n.toLocaleString('zh-CN',{maximumSignificantDigits:4});
   for (const [label,value] of Object.entries({'计费 Token':String(tokens),'实际扣费':'USD 0.75','RPM':format(b.rpm),'TPM':format(b.tpm),'平均响应时间':format(b.averageMs)+' ms'})) {
@@ -175,8 +212,8 @@ async function verifyReports(page,base,{id,bill}) {
   await detail.getByText('账本已入账，扣除 USD 0.75').waitFor();
 }
 
-export async function runRehearsal(t,{base,chromium,emails,password}) {
-  const edge=await startIngress(t,base);
+export async function runRehearsal(t,{base,browserIngress,chromium,emails,password}) {
+  const edge=startIngress(t,base,browserIngress);
   const browser=await chromium.launch({channel:process.env.OPENTOKEN_CHROME_CHANNEL || undefined});
   t.after(()=>browser.close());
   const accounts=[];
@@ -185,7 +222,7 @@ export async function runRehearsal(t,{base,chromium,emails,password}) {
     const ctx=await browser.newContext({viewport:{width,height:mobile?844:900},hasTouch:mobile,isMobile:mobile,timezoneId:'UTC'});
     const page=await ctx.newPage();
     page.setDefaultTimeout(15000);
-    const {secret,key}=await selectAndCreate(page,base,emails[index],password);
+    const {secret,key}=await selectAndCreate(page,base,edge,emails[index],password);
     const report=await verifyCalls(page,base,edge,secret,key);
     await verifyReports(page,base,report);
     accounts.push({page,...report});

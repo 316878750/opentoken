@@ -53,8 +53,13 @@ const callInput = z.strictObject({
   model:z.string().min(1).max(64), stream:z.boolean().default(false),
   stream_options:z.strictObject({include_usage:z.boolean().optional()}).optional(),
   messages:z.array(z.strictObject({ role:z.enum(['system','user','assistant']), content:z.string().min(1).max(3000) })).min(1).max(12),
-  max_completion_tokens:z.int().min(1).max(128).default(128),
-}).refine(request => request.stream || !request.stream_options);
+  max_completion_tokens:z.int().min(1).max(128).optional(),
+  max_tokens:z.int().min(1).max(128).optional(),
+}).refine(request => request.stream || !request.stream_options)
+  .refine(request => request.max_tokens===undefined || request.max_completion_tokens===undefined)
+  .transform(({max_tokens,max_completion_tokens,...request})=>({
+    ...request,max_completion_tokens:max_completion_tokens ?? max_tokens ?? 128,
+  }));
 
 function json(data: unknown, status = 200, requestId?:string) {
   const headers:Record<string,string> = {'cache-control':'no-store'};

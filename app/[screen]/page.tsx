@@ -23,6 +23,8 @@ export default async function Screen({ params,searchParams }: {
   const selection = (help || screen==='keys' || (screen==='login' && query.redirect==='/keys')) &&
     (query.model!==undefined || query.groupId!==undefined) ? {
       model:typeof query.model==='string'?query.model:'',groupId:typeof query.groupId==='string'?query.groupId:'',
+      ...(query.keyId!==undefined?{keyId:typeof query.keyId==='string' &&
+        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(query.keyId)?query.keyId:'unavailable'}:{}),
     } : undefined;
   if (screen === 'login') return user ? redirect(pricing?(pricingModel?pricingPath(pricingModel):'/pricing'):help?(selection?helpPath(selection):'/help'):selection?guidePath(selection):'/dashboard') : <Login selection={selection} pricingModel={pricingModel}/>;
   if (!user) redirect('/login?redirect=/' + screen+(pricingModel?'&'+new URLSearchParams({model:pricingModel}):selection?'&'+new URLSearchParams(selection):''));

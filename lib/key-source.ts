@@ -11,6 +11,20 @@ export function ipPolicyAvailable() {
   return process.env.KEY_IP_POLICY_ENABLED === '1' && ingressConfigured();
 }
 
+export function ingressBaseUrl() {
+  const pilot='https://opentoken-pilot.onrender.com';
+  const value=process.env.KEY_IP_INGRESS_BASE_URL ??
+    ((process.env.APP_ORIGIN || process.env.RENDER_EXTERNAL_URL)===pilot
+      ? 'https://opentoken-pilot-ingress.alexyskktmurrietaw26838.workers.dev/v1' : '');
+  try {
+    const url=new URL(value);
+    const loopback=url.hostname==='127.0.0.1' || url.hostname==='localhost';
+    if ((url.protocol!=='https:' && !(url.protocol==='http:' && loopback)) ||
+      url.username || url.password || url.search || url.hash || !/^\/v1\/?$/.test(url.pathname)) return null;
+    return url.origin+'/v1';
+  } catch { return null; }
+}
+
 export function keySource(headers: Headers) {
   if (!ingressConfigured()) return null;
   const supplied = headers.get('x-opentoken-ingress') ?? '';

@@ -49,6 +49,7 @@ const upstreamEnv = {
   }]),
 };
 let base;
+let browserIngress;
 let cookie;
 let server, serverExit, socket, database, auth, admin;
 const inviteCalls = new Map();
@@ -185,9 +186,15 @@ test.before(async () => {
   auth = fakeAuth();
   auth.listen(0,'127.0.0.1');
   await once(auth,'listening');
+  if (process.env.OPENTOKEN_PLAYWRIGHT_MODULE) {
+    browserIngress=createServer();
+    browserIngress.listen(0,'127.0.0.1');
+    await once(browserIngress,'listening');
+  }
   server = spawn(process.execPath,['--import','./tests/openai-fixture.mjs','node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port','0'],{
     windowsHide:true,stdio:['ignore','pipe','inherit'],env:{...process.env,NEXT_TELEMETRY_DISABLED:'1',
       DATABASE_URL:appDatabaseUrl,
+      KEY_IP_INGRESS_BASE_URL:browserIngress?'http://127.0.0.1:'+browserIngress.address().port+'/v1':'',
       SUPABASE_URL:'http://127.0.0.1:'+auth.address().port,SUPABASE_PUBLISHABLE_KEY:'fixture-key',
       SUPABASE_SECRET_KEY:'sb_secret_fixture',KEY_IP_INGRESS_SECRET:'aa'.repeat(32),KEY_IP_POLICY_ENABLED:'1',
       STRIPE_TEST_SECRET_KEY:'sk_test_fixture',STRIPE_TEST_WEBHOOK_SECRET:'whsec_fixture',
@@ -219,6 +226,7 @@ test.before(async () => {
   assert.fail('Local Next.js server did not start. Run pnpm build before testing.\n'+logs);
 });
 test.after(async () => {
+  if (browserIngress) await new Promise(resolve=>browserIngress.close(resolve));
   if (server) { server.kill(); await serverExit; }
   if (auth) await new Promise(resolve=>auth.close(resolve));
   if (socket) await socket.stop();
@@ -256,7 +264,7 @@ if (process.env.OPENTOKEN_PLAYWRIGHT_MODULE) {
         WHERE m.code='mock-text' AND p.code='pilot' AND g.code='value' AND r.closed_at IS NULL`);
     });
     try {
-      await runRehearsal(t,{base,chromium,emails,password:loginPayload(emails[0]).body.password});
+      await runRehearsal(t,{base,browserIngress,chromium,emails,password:loginPayload(emails[0]).body.password});
     } finally {
       await withDatabaseOwner(()=>database.query(`UPDATE gateway.model_rates SET closed_at=now()
         WHERE model_id=(SELECT id FROM gateway.models WHERE code='mock-text')
@@ -718,8 +726,13 @@ test('mock call settles once, hides the API key and isolates independent users',
   assert.ok(!JSON.stringify(keys).includes(secret));
 
   const body = { model:'mock-text', messages:[{role:'user',content:'A local demo'}], max_completion_tokens:128 };
+  for (const caps of [{max_tokens:128,max_completion_tokens:128},{max_tokens:129}]) {
+    const invalid=await request('/v1/chat/completions',{method:'POST',token:secret,session:false,
+      body:{model:body.model,messages:body.messages,...caps}});
+    assert.equal(invalid.status,400);
+  }
   const retry = crypto.randomUUID();
-  const call = request('/v1/chat/completions', {method:'POST',body,token:secret,retry,session:false});
+  const call = request('/v1/chat/completions', {method:'POST',body:{model:body.model,messages:body.messages,max_tokens:128},token:secret,retry,session:false});
   let pending;
   for (let i=0; i<60 && !pending; i++) {
     const {data} = await request('/api/usage?key_id=' + key.data.id);

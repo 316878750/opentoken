@@ -4,11 +4,13 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import type { CallBucket, DashboardTrend, TrendGranularity, UsageDay } from '@/lib/reports';
 import { catalogPrice, guidePath, helpPath, pricingPath, type CatalogSelection } from '@/lib/catalog-display';
 import { callExample, type ExampleLanguage } from '@/lib/call-example';
+import { ccSwitchImportUrl } from '@/lib/cc-switch';
 
-type Rate = {groupId:string;groupName:string;model:string;maxOutputTokens:number;inputMicros:string;cacheMicros:string;outputMicros:string;multiplierBps:number;upstream:'mock'|'openai'|'compatible';streaming:boolean};
+type Rate = {groupId:string;groupName:string;model:string;maxContextTokens:number;maxOutputTokens:number;inputMicros:string;cacheMicros:string;outputMicros:string;multiplierBps:number;upstream:'mock'|'openai'|'compatible';streaming:boolean};
 type KeyPolicy = {expiresAt:string|null;allowedIps:string[]};
 type KeyRow = KeyPolicy & {id:string;name:string;prefix:string;status:string;groupId:string;groupName:string;rpm:number;capMicros:string|null;spentMicros:string;heldMicros:string};
-type KeyOptions = {active:Pick<KeyRow,'id'|'name'|'prefix'|'groupId'|'groupName'>[];groups:{id:string;name:string}[];ipPolicyAvailable:boolean};
+type GuideKey = Pick<KeyRow,'id'|'name'|'prefix'|'groupId'|'groupName'> & {ipRestricted:boolean};
+type KeyOptions = {active:GuideKey[];groups:{id:string;name:string}[];ipPolicyAvailable:boolean;ingressBaseUrl:string|null};
 type RequestRow = {id:string;prefix:string;model:string;status:string;reservedMicros:string;releasedMicros:string|null;standardMicros:string|null;
   chargedMicros:string|null;ledgerDeltaMicros:string|null;inputTokens:number|null;cachedTokens:number|null;outputTokens:number|null;createdAt:string;updatedAt:string;durationMs:number|null;upstreamRequestId:string|null};
 type Wallet = {balanceMicros:string;heldMicros:string;refundHeldMicros?:string;availableMicros:string;asOf:string;activeKeys:number;
@@ -310,7 +312,7 @@ export function Pricing({initialModel=''}:{initialModel?:string}) {
   </>;
 }
 
-type NewKey = {id:string;secret:string;name:string;groupId:string;groupName:string};
+type NewKey = {id:string;secret:string;name:string;groupId:string;groupName:string;ipRestricted:boolean};
 type Step = 'form' | 'secret' | 'confirm';
 
 function CallExample({endpoint,rate,initialLanguage='PowerShell'}:{endpoint:string;rate:Rate;initialLanguage?:ExampleLanguage}) {
@@ -337,26 +339,65 @@ function CallExample({endpoint,rate,initialLanguage='PowerShell'}:{endpoint:stri
   </>;
 }
 
+function ClientImport({endpoint,rate,apiKey}:{endpoint:string;rate:Rate;apiKey:GuideKey}) {
+  const [open,setOpen]=useState(false);
+  const [notice,setNotice]=useState('');
+  const savedKey=useRef<HTMLInputElement>(null);
+  return <div><button type="button" aria-expanded={open} onClick={()=>{setNotice('');setOpen(!open);}}>导入 CC Switch</button>
+    {open && <>
+      <p>在桌面端 CC Switch 4.0.44 中核对地址和模型，并选择写入 OpenCode 配置。客户端会在本机保存你输入的密钥。</p>
+      {rate.streaming ? <details><summary>用 OpenCode 发起第一笔文本调用</summary>
+        <p>在导入模型的配置中将 <code>limit.output</code> 设为 {rate.maxOutputTokens}，将 <code>limit.context</code> 设为 {rate.maxContextTokens}。
+          使用单步、关闭工具的文本代理。运行 <code>opencode models</code> 查到实际的供应商 ID，再在终端运行：</p>
+        <pre className="call-example"><code>{'opencode run --agent text-only -m "供应商ID/'+rate.model+'" "Hello"'}</code></pre>
+        <p>在独立的 OpenCode 配置中加入以下 <code>agent</code> 条目，关闭自动标题和摘要调用。</p>
+        <pre className="call-example"><code>{JSON.stringify({'text-only':{description:'单步文本调用',mode:'primary',prompt:'Answer the text message directly.',permission:{'*':'deny'},steps:1},title:{disable:true},summary:{disable:true}},null,2)}</code></pre>
+      </details> : <p>此模型只支持非流式调用。导入后可使用上方的非流式示例验证接入。</p>}
+    <form onSubmit={e=>{
+      e.preventDefault();
+      const form=e.currentTarget;
+      const value=savedKey.current?.value.trim() || '';
+      const url=ccSwitchImportUrl(endpoint,rate.model,apiKey.prefix,value);
+      if (!url) {
+        setNotice('请输入与所选前缀匹配的完整密钥。');return;
+      }
+      form.reset();setNotice('请在 CC Switch 确认。若未打开，请检查桌面客户端是否已安装。');
+      window.location.assign(url);
+    }}>
+      <label>已保存的密钥（{apiKey.prefix}…）<input ref={savedKey} type="password" autoComplete="off" required /></label>
+      <button type="submit">在 CC Switch 中导入</button>
+    </form><p role="status">{notice}</p></>}
+  </div>;
+}
+
 export function IntegrationHelp({selection}:{selection?:CatalogSelection}) {
   const catalog=useData<{rates:Rate[]}>('/api/catalog');
+  const options=useData<KeyOptions>('/api/keys/options');
   const [choice,setChoice]=useState(selection?selection.groupId+'/'+selection.model:'');
   const [endpoint,setEndpoint]=useState('');
   useEffect(()=>setEndpoint(location.origin+'/v1'),[]);
   const rates=catalog.data?.rates??[];
   const selected=choice?rates.find(r=>r.groupId+'/'+r.model===choice):rates[0];
+  const boundKey=options.data?.active.find(k=>k.id===selection?.keyId && k.groupId===selected?.groupId);
+  const exampleEndpoint=selection?.keyId && !boundKey ? '' : boundKey?.ipRestricted ? options.data?.ingressBaseUrl : endpoint;
   return <><Heading title="接入帮助" description="选定模型和分组，运行一次调用，再按请求编号核对账单。"/>
     <section className="panel connection-guide"><h2>选择模型与分组</h2>
       <ErrorNote error={catalog.error}/>
       {catalog.error && <button onClick={catalog.refresh}>重新加载目录</button>}
       {catalog.data ? rates.length ? <>
-        <label>模型与分组<select value={selected?selected.groupId+'/'+selected.model:''} onChange={e=>setChoice(e.target.value)}>
+        <label>模型与分组<select value={selected?selected.groupId+'/'+selected.model:''} onChange={e=>{
+          const next=rates.find(r=>r.groupId+'/'+r.model===e.target.value);
+          if (next && selection?.keyId) location.assign(helpPath({...next,keyId:selection.keyId}));
+          else setChoice(e.target.value);
+        }}>
           {!selected && <option value="">原选择已不可用，请重新选择</option>}
-          {rates.map(r=><option key={r.groupId+'/'+r.model} value={r.groupId+'/'+r.model}>{r.model} · {r.groupName}</option>)}</select></label>
-        {selected && <p>使用「{selected.groupName}」的启用密钥。完整值只在创建时显示一次。<a href={guidePath(selected)}>创建或选择该分组密钥</a></p>}
+          {rates.filter(r=>!selection?.keyId || r.groupId===selection.groupId).map(r=><option key={r.groupId+'/'+r.model} value={r.groupId+'/'+r.model}>{r.model} · {r.groupName}</option>)}</select></label>
+        {selected && <p>使用「{selected.groupName}」的启用密钥。完整值只在创建时显示一次。<a href={guidePath({...selected,keyId:selection?.keyId})}>创建或选择该分组密钥</a></p>}
       </> : <p>当前没有可用模型。</p> : !catalog.error && <p>正在读取模型目录…</p>}
     </section>
-    {selected && endpoint && <section className="panel connection-guide"><h2>运行调用示例</h2>
-      <CallExample key={selected.groupId+'/'+selected.model} rate={selected} endpoint={endpoint} initialLanguage="cURL"/></section>}
+    {selected && exampleEndpoint && <section className="panel connection-guide"><h2>运行调用示例</h2>
+      <CallExample key={selected.groupId+'/'+selected.model} rate={selected} endpoint={exampleEndpoint} initialLanguage="cURL"/></section>}
+    {selected && selection?.keyId && options.data && !exampleEndpoint && <p>所选密钥或可信 API 入口不可用，请返回密钥列表核对。</p>}
     <section className="panel"><h2>查账与错误处理</h2>
       <p>在<a href="/usage">使用记录</a>输入网关返回的请求 ID。已结算请求的预占减去释放金额，等于<a href="/redeem">钱包流水</a>中同编号的扣款。</p>
       <h3>余额不足（402）</h3><p><code>insufficient_balance</code> 表示可用余额不足以预占本次费用，请核对<a href="/dashboard">可用余额和在途预占</a>，或前往<a href="/redeem">兑换额度</a>。
@@ -443,18 +484,21 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
   const revokeDialog = useRef<HTMLDialogElement>(null);
   const revokeTrigger = useRef<HTMLButtonElement>(null);
   const [endpoint,setEndpoint] = useState('');
-  const [guideKeyId,setGuideKeyId] = useState('');
-  const [guideModel,setGuideModel] = useState('');
+  const [guideKeyId,setGuideKeyId] = useState(selection?.keyId??'');
+  const [guideModel,setGuideModel] = useState(selection?.model??'');
   const guideTitle = useRef<HTMLHeadingElement>(null);
   const focusGuideOnClose = useRef(false);
   const targetRate = selection && catalog.data?.rates.find(rate=>rate.groupId===selection.groupId && rate.model===selection.model);
   const activeKeys = keys.data?.active.filter(key=>!selection || key.groupId===targetRate?.groupId) ?? [];
-  const guideKey = activeKeys.find(key=>key.id===guideKeyId) ?? activeKeys[0];
-  const guideRates = catalog.data?.rates.filter(rate=>rate.groupId===guideKey?.groupId && (!selection || rate.model===selection.model)) ?? [];
+  const guideKey = guideKeyId ? activeKeys.find(key=>key.id===guideKeyId) : activeKeys[0];
+  const guideRates = catalog.data?.rates.filter(rate=>rate.groupId===guideKey?.groupId && (!selection || selection.keyId || rate.model===selection.model)) ?? [];
   const guideRate = guideRates.find(rate=>rate.model===guideModel) ?? guideRates[0];
-  const helpSelection=guideRate || targetRate || selection;
+  const helpRate=guideRate || targetRate || selection;
+  const helpSelection=helpRate && {...helpRate,keyId:guideKey?.id || selection?.keyId};
+  const guideEndpoint=!keys.data || (guideKeyId && !guideKey) ? null :
+    guideKey?.ipRestricted ? keys.data.ingressBaseUrl : endpoint;
   const groups = selection ? (targetRate?[targetRate]:[]) : [...new Map(catalog.data?.rates.map(rate => [rate.groupId,rate])).values()];
-  const demoAllowed = (!selection || selection.model==='mock-text') &&
+  const demoAllowed = !created?.ipRestricted && (!selection || selection.model==='mock-text') &&
     catalog.data?.rates.some(rate=>rate.groupId===created?.groupId && rate.model==='mock-text');
   const clear = useCallback(() => {
     request.current?.abort();
@@ -509,11 +553,11 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
     request.current = controller;
     setCreating(true); setFormError('');
     try {
-      const result = await api<Omit<NewKey,'groupId'|'groupName'>>('/api/keys',{method:'POST',body:JSON.stringify({
+      const result = await api<Pick<NewKey,'id'|'secret'|'name'>>('/api/keys',{method:'POST',body:JSON.stringify({
         name:form.get('name'),groupId,rpm:Number(form.get('rpm')),capMicros,...policy,
       }),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(12000)])});
       if (!controller.signal.aborted) {
-        setCreated({...result,groupId,groupName:groups.find(rate=>rate.groupId===groupId)?.groupName || ''});
+        setCreated({...result,groupId,groupName:groups.find(rate=>rate.groupId===groupId)?.groupName || '',ipRestricted:!!policy.allowedIps?.length});
         setStep('secret'); setCursors([]); refreshKeys();
       }
     } catch (error) {
@@ -574,8 +618,8 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
       <button onClick={() => {refreshKeys();catalog.refresh();}}>刷新列表</button>
     </div>
     <ErrorNote error={keys.error || catalog.error || pageError} />
-    <section className="panel"><h2>接入地址</h2><p><code>{endpoint}</code></p>
-      <button onClick={async () => {try { await navigator.clipboard.writeText(endpoint); setPageError(''); setNotice('已复制接入地址。'); }
+    <section className="panel"><h2>接入地址</h2><p><code>{guideEndpoint || '暂无可用入口'}</code></p>
+      <button disabled={!guideEndpoint} onClick={async () => {try { await navigator.clipboard.writeText(guideEndpoint!); setPageError(''); setNotice('已复制接入地址。'); }
         catch {setPageError('复制失败，可选中地址后手动复制。');}}}>复制接入地址</button>
       <p className="muted">密钥只能使用所属分组的模型。可用模型及流式支持见 <a href="/pricing">模型价格</a>。</p>
       {!created && notice && <p role="status">{notice}</p>}
@@ -588,13 +632,21 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
         selection && !targetRate ? <p className="list-empty">所选模型与分组当前不可用，请<a href="/pricing">返回模型目录</a>重新选择。</p> :
         !guideKey ? <><p>{targetRate?'该分组暂无启用的密钥。':'请先创建或恢复一把密钥。'}保存完整值后即可查看调用示例。</p>
           {targetRate && <button onClick={startCreate}>为此分组创建密钥</button>}</> :
-        <><div className="filters"><label>使用密钥<select value={guideKey.id} onChange={e=>{setGuideKeyId(e.target.value);setGuideModel('');}}>
+        <><div className="filters"><label>使用密钥<select value={guideKey.id} onChange={e=>{
+          if (selection?.keyId && guideRate) location.assign(guidePath({...guideRate,keyId:e.target.value}));
+          else {setGuideKeyId(e.target.value);setGuideModel(guideRate?.model??'');}
+        }}>
           {activeKeys.map(key=><option key={key.id} value={key.id}>{key.name} · {key.prefix}… · {key.groupName}</option>)}
         </select></label>
-        {guideRate && <label>调用模型<select value={guideRate.model} onChange={e=>setGuideModel(e.target.value)}>
+        {guideRate && <label>调用模型<select value={guideRate.model} onChange={e=>{
+          if (selection?.keyId) location.assign(guidePath({model:e.target.value,groupId:guideKey.groupId,keyId:guideKey.id}));
+          else setGuideModel(e.target.value);
+        }}>
           {guideRates.map(rate=><option key={rate.model} value={rate.model}>{rate.model}</option>)}
         </select></label>}</div>
-        {guideRate && endpoint ? <CallExample key={guideKey.id+guideRate.model} endpoint={endpoint} rate={guideRate} /> :
+        {guideRate && guideEndpoint ? <><CallExample key={guideKey.id+guideRate.model} endpoint={guideEndpoint} rate={guideRate} />
+          <ClientImport key={guideKey.id+guideRate.model+guideEndpoint} endpoint={guideEndpoint} rate={guideRate} apiKey={guideKey}/></> :
+          guideRate ? <p>此密钥需要可信 API 入口，请联系管理员完成配置。</p> :
           <p>当前分组暂无可调用模型，请查看<a href="/pricing">模型价格</a>或选择其他密钥。</p>}</>}
     </section>
     <section className="panel table-wrap"><h2>密钥列表</h2>
@@ -611,14 +663,21 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
       </form>
       <ErrorNote error={page.error}/>
       {!page.data ? <Placeholder error={page.error}/> : page.data.items.length ? <table className="phone-records" aria-label="密钥列表"><thead><tr><th scope="col">名称与前缀</th><th scope="col">分组</th><th scope="col">状态</th><th scope="col">额度 / RPM</th><th scope="col">操作</th></tr></thead>
-        <tbody>{page.data.items.map(row => <tr key={row.id}><td data-label="名称与前缀" className="record-wide">{row.name}<br/><code>{row.prefix}…</code></td><td data-label="分组">{row.groupName}</td>
+        <tbody>{page.data.items.map(row => {
+          const rates=catalog.data?.rates.filter(r=>r.groupId===row.groupId);
+          const rate=rates?.find(r=>r.model===(guideRate?.model || selection?.model)) ?? rates?.[0];
+          const canUse=keys.data?.active.some(k=>k.id===row.id);
+          return <tr key={row.id}><td data-label="名称与前缀" className="record-wide">{row.name}<br/><code>{row.prefix}…</code></td><td data-label="分组">{row.groupName}</td>
           <td data-label="状态"><span className="badge">{statusLabel(row.status)}</span>
             {row.expiresAt && <div>{Date.parse(row.expiresAt)<=Date.now()?'已到期':'到期于'} {new Date(row.expiresAt).toLocaleString()}
               {row.status==='active' && Date.parse(row.expiresAt)<=Date.now() && ' · 停用可释放名额'}</div>}
             {row.allowedIps.length>0 && <div>{row.allowedIps.length} 项 IP 限制</div>}</td><td data-label="额度 / RPM">{row.capMicros===null?'不限':money(row.capMicros)} / {row.rpm}</td>
-          <td data-label="操作" className="record-wide">{row.status!=='revoked' && <div className="actions"><button onClick={()=>{setEditing(row);setEditError('');editDialog.current?.showModal();}}>编辑</button>
+          <td data-label="操作" className="record-wide">{row.status!=='revoked' && <div className="actions">
+            {canUse && rate && <a href={guidePath({...rate,keyId:row.id})}>使用此密钥</a>}
+            <button onClick={()=>{setEditing(row);setEditError('');editDialog.current?.showModal();}}>编辑</button>
             <button onClick={() => void changeKey(row)}>{row.status==='active'?'停用':'恢复'}</button>
-            <button onClick={e => { revokeTrigger.current=e.currentTarget; setRevoke(row); revokeDialog.current?.showModal(); }}>撤销</button></div>}</td></tr>)}</tbody></table>
+            <button onClick={e => { revokeTrigger.current=e.currentTarget; setRevoke(row); revokeDialog.current?.showModal(); }}>撤销</button></div>}</td></tr>;
+        })}</tbody></table>
         : <p>{Object.values(filters).some(Boolean)||cursors.length?'没有匹配的密钥。':'还没有密钥。创建一把密钥即可发起第一次调用。'}</p>}
       <div className="actions"><button disabled={!cursors.length} onClick={()=>setCursors(cursors.slice(0,-1))}>上一页</button>
         <span>第 {cursors.length+1} 页</span><button disabled={!page.data?.nextCursor} onClick={()=>setCursors([...cursors,page.data!.nextCursor!])}>下一页</button></div>

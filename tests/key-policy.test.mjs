@@ -2,7 +2,29 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
-import {keySource,validIpRange,ipPolicyAvailable} from '../lib/key-source.ts';
+import {ingressBaseUrl,keySource,validIpRange,ipPolicyAvailable} from '../lib/key-source.ts';
+
+test('restricted examples require a trusted API URL and keep custom deployments isolated',()=>{
+  const names=['APP_ORIGIN','KEY_IP_INGRESS_BASE_URL'];
+  const previous=names.map(name=>process.env[name]);
+  try {
+    process.env.APP_ORIGIN='https://console.example.test';
+    delete process.env.KEY_IP_INGRESS_BASE_URL;
+    assert.equal(ingressBaseUrl(),null);
+    for (const url of ['http://edge.example.test/v1','https://edge.example.test/v1?x=1',
+      'https://edge.example.test/v1#anchor','https://user@edge.example.test/v1','https://edge.example.test/api']) {
+      process.env.KEY_IP_INGRESS_BASE_URL=url;
+      assert.equal(ingressBaseUrl(),null);
+    }
+    process.env.KEY_IP_INGRESS_BASE_URL='https://edge.example.test/v1/';
+    assert.equal(ingressBaseUrl(),'https://edge.example.test/v1');
+  } finally {
+    names.forEach((name,i)=>{
+      if (previous[i]===undefined) delete process.env[name];
+      else process.env[name]=previous[i];
+    });
+  }
+});
 
 test('only a configured ingress with one valid client address supplies a key source',()=>{
   const previous=process.env.KEY_IP_INGRESS_SECRET;

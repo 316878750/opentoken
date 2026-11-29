@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { after } from 'next/server';
 import { digest, lockAccount, store, transaction } from './data';
-import { ipPolicyAvailable } from './key-source';
+import { ingressBaseUrl, ipPolicyAvailable } from './key-source';
 import { channelCredentials, channelRoutingLock, type ChannelCredential } from './channel-credentials';
 import { mockCompletion, mockModel, openAiCompletion, openAiStream, UpstreamError, type CompletionInput, type TextDelta } from './upstream';
 import { resolveLiveUpstreams, type LiveUpstream } from './upstream-config.mjs';
@@ -114,12 +114,13 @@ export async function listKeys(user: string) {
 
 export async function keyOptions(user:string) {
   const {db} = await store();
-  const active = await db.query(`SELECT k.id,k.name,k.public_prefix AS prefix,g.id AS "groupId",g.name AS "groupName"
+  const active = await db.query(`SELECT k.id,k.name,k.public_prefix AS prefix,g.id AS "groupId",g.name AS "groupName",
+    cardinality(k.allowed_ips)>0 AS "ipRestricted"
     FROM gateway.api_keys k JOIN gateway.pricing_groups g ON g.id=k.group_id WHERE k.user_id=$1 AND k.status='active'
     AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp())`+keyOrder,[user]);
   const groups = await db.query(`SELECT DISTINCT g.id,g.name FROM gateway.pricing_groups g
     JOIN gateway.api_keys k ON k.group_id=g.id WHERE k.user_id=$1 ORDER BY g.name,g.id`,[user]);
-  return {active:active.rows,groups:groups.rows,ipPolicyAvailable:ipPolicyAvailable()};
+  return {active:active.rows,groups:groups.rows,ipPolicyAvailable:ipPolicyAvailable(),ingressBaseUrl:ingressBaseUrl()};
 }
 
 export async function keyPage(user:string,filter:{q?:string;status?:string;groupId?:string;cursor?:string;limit:number}) {

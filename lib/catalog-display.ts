@@ -1,15 +1,19 @@
-export type CatalogSelection = {model:string;groupId:string};
+export type CatalogSelection = {model:string;groupId:string;keyId?:string};
+
+function selectionQuery({model,groupId,keyId}:CatalogSelection) {
+  return new URLSearchParams(keyId?{model,groupId,keyId}:{model,groupId});
+}
 
 export function pricingPath(model:string) {
   return '/pricing?'+new URLSearchParams({model});
 }
 
-export function guidePath({model,groupId}:CatalogSelection) {
-  return '/keys?'+new URLSearchParams({model,groupId})+'#connection-guide';
+export function guidePath(selection:CatalogSelection) {
+  return '/keys?'+selectionQuery(selection)+'#connection-guide';
 }
 
-export function helpPath({model,groupId}:CatalogSelection) {
-  return '/help?'+new URLSearchParams({model,groupId});
+export function helpPath(selection:CatalogSelection) {
+  return '/help?'+selectionQuery(selection);
 }
 
 export function catalogPrice(micros:string,multiplierBps:number) {

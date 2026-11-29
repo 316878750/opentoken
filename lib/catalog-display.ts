@@ -1,5 +1,9 @@
 export type CatalogSelection = {model:string;groupId:string};
 
+export function pricingPath(model:string) {
+  return '/pricing?'+new URLSearchParams({model});
+}
+
 export function guidePath({model,groupId}:CatalogSelection) {
   return '/keys?'+new URLSearchParams({model,groupId})+'#connection-guide';
 }

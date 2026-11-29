@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { DashboardTrend, TrendDay, UsageDay } from '@/lib/reports';
-import { catalogPrice, guidePath, helpPath, type CatalogSelection } from '@/lib/catalog-display';
+import { catalogPrice, guidePath, helpPath, pricingPath, type CatalogSelection } from '@/lib/catalog-display';
 import { callExample, type ExampleLanguage } from '@/lib/call-example';
 
 type Rate = {groupId:string;groupName:string;model:string;maxOutputTokens:number;inputMicros:string;cacheMicros:string;outputMicros:string;multiplierBps:number;upstream:'mock'|'openai'|'compatible';streaming:boolean};
@@ -36,7 +36,8 @@ export async function api<T>(url:string, options:RequestInit = {}): Promise<T> {
       const params = new URLSearchParams(location.search);
       const selection = ['/keys','/help'].includes(location.pathname) && (params.has('model') || params.has('groupId'))
         ? new URLSearchParams({model:params.get('model')??'',groupId:params.get('groupId')??''}) : undefined;
-      location.replace('/login?redirect='+location.pathname+(selection?'&'+selection:''));
+      const pricing=location.pathname==='/pricing' && params.get('model');
+      location.replace('/login?redirect='+location.pathname+(pricing?'&'+new URLSearchParams({model:pricing}):selection?'&'+selection:''));
     }
     throw new ApiError(response.status,data.error?.message || '暂时无法完成操作。',data.error?.request_id,data.error?.code);
   }
@@ -90,7 +91,7 @@ function Heading({title,description}:{title:string;description:string}) {
 function ErrorNote({error}:{error:string}) { return error ? <p className="error" role="alert">{error}</p> : null; }
 function Placeholder({error}:{error:string}) { return <p className="panel muted">{error ? '暂时无法读取数据。' : '正在读取数据…'}</p>; }
 
-export function Login({selection}:{selection?:CatalogSelection}) {
+export function Login({selection,pricingModel}:{selection?:CatalogSelection;pricingModel?:string}) {
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
   async function submit(event:FormEvent<HTMLFormElement>) {
@@ -103,7 +104,7 @@ export function Login({selection}:{selection?:CatalogSelection}) {
       const destination = new URLSearchParams(location.search).get('redirect');
       const destinations = ['/dashboard','/pricing','/keys','/usage','/redeem','/help','/admin','/admin/channels','/admin/models',
         '/admin/users','/admin/settings','/admin/login-logs','/admin/operation-logs'];
-      location.replace(destination==='/help' && selection ? helpPath(selection) : destination==='/keys' && selection ? guidePath(selection) :
+      location.replace(destination==='/pricing' && pricingModel ? pricingPath(pricingModel) : destination==='/help' && selection ? helpPath(selection) : destination==='/keys' && selection ? guidePath(selection) :
         destination && destinations.includes(destination) ? destination : '/dashboard');
     } catch (error) {
       setError(error instanceof ApiError ? error.message : '登录请求暂时无法完成。');
@@ -233,13 +234,13 @@ export function Dashboard({tz}:{tz:string}) {
   </>;
 }
 
-export function Pricing() {
+export function Pricing({initialModel=''}:{initialModel?:string}) {
   const {data,error,refresh} = useData<{rates:Rate[]}>('/api/catalog');
   const [search,setSearch] = useState('');
   const [group,setGroup] = useState('');
   const [provider,setProvider] = useState('');
   const [streaming,setStreaming] = useState(false);
-  const [compare,setCompare] = useState('');
+  const [compare,setCompare] = useState(initialModel);
   const [basis,setBasis] = useState('group');
   const providers = {mock:'模拟',compatible:'兼容上游',openai:'OpenAI'};
   const rates = data?.rates ?? [];

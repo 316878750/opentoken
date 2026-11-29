@@ -1377,11 +1377,22 @@ test('model administration publishes versioned rates without changing in-flight 
   const write = (action,body,sessionOverride=adminCookie)=>request(endpoint+'/'+action,{method:'POST',sessionOverride,body});
   const read = sessionOverride=>request(endpoint,{sessionOverride});
   const model = {code:'model-admin-fixture',maxContextTokens:8192,maxOutputTokens:128};
+  async function marketCard() {
+    const response=await fetch(base+'/');
+    assert.equal(response.status,200);
+    const html=await response.text();
+    for(const field of ['multiplierBps','groupName','groupId','credentialRef','隔离模型分组','vendor/managed']){
+      assert.ok(!html.includes(field),'Public HTML or hydration data contains '+field);
+    }
+    return (html.match(/<article\b[^>]*>[\s\S]*?<\/article>/g)??[]).find(card=>card.includes('<h2>'+model.code+'</h2>'));
+  }
   assert.equal((await read(userCookie)).status,403);
   assert.equal((await write('create',model,operatorCookie)).status,403);
   assert.equal((await read(operatorCookie)).status,200);
   assert.match(await (await fetch(base+'/admin/models',{headers:{cookie:adminCookie}})).text(),/模型管理/);
   assert.equal((await write('create',model)).status,201);
+  assert.equal(await marketCard(),undefined);
+  assert.equal((await request('/api/catalog',{session:false})).status,401);
   assert.equal((await write('create',model)).status,409);
   const group = 'model-fixture';
   const createdGroup = await write('group-create',{code:group,name:'模型验收分组'});
@@ -1410,9 +1421,11 @@ test('model administration publishes versioned rates without changing in-flight 
   assert.equal((await channelWrite(path+'/enable',{versionId,reason:'准备绑定'})).status,200);
   const catalog = async()=> (await request('/api/catalog',{sessionOverride:userCookie})).data.rates;
   assert.ok(!(await catalog()).some(row=>row.model===model.code));
+  assert.equal(await marketCard(),undefined);
   assert.equal((await write('state',{code:model.code,enabled:true,reason:'上架隔离模型'})).status,200);
   const listed = (await catalog()).find(row=>row.model===model.code);
   assert.equal(listed.inputMicros,'200000');
+  assert.match(await marketCard(),/USD 0\.20/);
   const funding = await withDatabaseOwner(()=>redeemCommand(admin,['issue','3',new Date(Date.now()+3_600_000).toISOString()]));
   assert.equal((await request('/api/redeem',{method:'POST',sessionOverride:userCookie,body:{code:funding.code}})).status,200);
   const key = (await request('/api/keys',{method:'POST',sessionOverride:userCookie,
@@ -1435,6 +1448,7 @@ test('model administration publishes versioned rates without changing in-flight 
   assert.notEqual(secondRate.data.id,firstRateId);
   assert.equal((await write('rate-publish',{...revised,inputUsd:'0.40'})).status,409);
   assert.equal((await running).status,200);
+  assert.match(await marketCard(),/USD 1\.20/);
   const later = await run();
   assert.equal(later.status,200);
   const rows = (await request('/api/usage',{sessionOverride:userCookie})).data.items;
@@ -1444,11 +1458,13 @@ test('model administration publishes versioned rates without changing in-flight 
   const modelRates = (await read(operatorCookie)).data.models.find(item=>item.code===model.code).rates;
   assert.deepEqual(modelRates.map(rate=>[rate.id,!!rate.closedAt]),[[secondRate.data.id,false],[firstRateId,true]]);
   assert.equal((await write('group-state',{code:group,enabled:false,reason:'暂停隔离分组'})).status,200);
+  assert.equal(await marketCard(),undefined);
   assert.deepEqual(await visible(),[]);
   assert.equal((await run()).status,400);
   assert.equal((await write('group-state',{code:group,enabled:true,reason:'恢复隔离分组'})).status,200);
   assert.deepEqual(await visible(),[model.code]);
   assert.equal((await write('state',{code:model.code,enabled:false,reason:'下架隔离模型'})).status,200);
+  assert.equal(await marketCard(),undefined);
   assert.deepEqual(await visible(),[]);
   assert.equal((await run()).status,400);
   assert.equal((await request(endpoint,{session:false})).status,401);

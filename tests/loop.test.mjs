@@ -237,6 +237,19 @@ async function request(path, { method = 'GET', body, token, retry, session = tru
 
 const loginPayload = (email,password='fixture-test-password') => ({method:'POST',body:{email,password}});
 
+test('keys render the selected model and group in the help link before the catalog loads',async()=>{
+  const login=await request('/api/session/login',loginPayload('member@example.test'));
+  assert.equal(login.status,200);
+  const headers={cookie:login.headers.get('set-cookie').split(';')[0]};
+  const result=await fetch(base+'/api/catalog',{headers});
+  const rate=(await result.json()).rates.at(-1);
+  const query=new URLSearchParams({model:rate.model,groupId:rate.groupId});
+  const page=await fetch(base+'/keys?'+query,{headers});
+  assert.equal(page.status,200);
+  const html=await page.text();
+  assert.ok(html.includes('href="/help?'+query.toString().replaceAll('&','&amp;')+'"'));
+});
+
 test('key management searches public metadata, combines filters and pages only the owner’s keys',async()=>{
   const session = async email=>(await request('/api/session/login',loginPayload(email))).headers.get('set-cookie').split(';')[0];
   const sessionOverride = await session('key-manager@example.test');

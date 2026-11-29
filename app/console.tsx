@@ -401,7 +401,7 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
   const guideKey = activeKeys.find(key=>key.id===guideKeyId) ?? activeKeys[0];
   const guideRates = catalog.data?.rates.filter(rate=>rate.groupId===guideKey?.groupId && (!selection || rate.model===selection.model)) ?? [];
   const guideRate = guideRates.find(rate=>rate.model===guideModel) ?? guideRates[0];
-  const helpSelection=guideRate || targetRate;
+  const helpSelection=guideRate || targetRate || selection;
   const groups = selection ? (targetRate?[targetRate]:[]) : [...new Map(catalog.data?.rates.map(rate => [rate.groupId,rate])).values()];
   const demoAllowed = (!selection || selection.model==='mock-text') &&
     catalog.data?.rates.some(rate=>rate.groupId===created?.groupId && rate.model==='mock-text');

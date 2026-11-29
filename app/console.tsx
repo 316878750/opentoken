@@ -96,6 +96,9 @@ function ErrorNote({error}:{error:string}) { return error ? <p className="error"
 function Placeholder({error}:{error:string}) { return <p className="panel muted">{error ? '暂时无法读取数据。' : '正在读取数据…'}</p>; }
 
 export function Login({selection,pricingModel}:{selection?:CatalogSelection;pricingModel?:string}) {
+  const [challenge,setChallenge]=useState(false);
+  const [recovery,setRecovery]=useState(false);
+  const [notice,setNotice]=useState('');
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
   const [ready,setReady] = useState(false);
@@ -103,13 +106,18 @@ export function Login({selection,pricingModel}:{selection?:CatalogSelection;pric
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
-    const form = new FormData(event.currentTarget);
+    const element=event.currentTarget,form = new FormData(element);
     setBusy(true); setError('');
     try {
-      await api('/api/session/login',{method:'POST',body:JSON.stringify(Object.fromEntries(form)),signal:AbortSignal.timeout(22000)});
+      const result=await api<{ok?:boolean;challenge?:boolean;recovered?:boolean}>('/api/session/login',{
+        method:'POST',body:JSON.stringify(Object.fromEntries(form)),signal:AbortSignal.timeout(22000)});
+      if(result.challenge){setChallenge(true);setBusy(false);return;}
+      if(result.recovered){element.reset();setChallenge(false);setRecovery(false);setBusy(false);
+        setNotice('验证器已解除，恢复码已失效。请重新登录并绑定新的验证器。');return;}
+      if(!result.ok)throw new Error('login incomplete');
       const destination = new URLSearchParams(location.search).get('redirect');
       const destinations = ['/dashboard','/pricing','/keys','/usage','/redeem','/help','/admin','/admin/channels','/admin/models',
-        '/admin/users','/admin/settings','/admin/login-logs','/admin/operation-logs'];
+        '/admin/users','/admin/settings','/admin/login-logs','/admin/operation-logs','/security'];
       location.replace(destination==='/pricing' && pricingModel ? pricingPath(pricingModel) : destination==='/help' && selection ? helpPath(selection) : destination==='/keys' && selection ? guidePath(selection) :
         destination && destinations.includes(destination) ? destination : '/dashboard');
     } catch (error) {
@@ -119,9 +127,16 @@ export function Login({selection,pricingModel}:{selection?:CatalogSelection;pric
   }
   return <main className="login"><form className="panel" action="/api/session/login" method="post" onSubmit={submit}>
     <span className="brand">OpenToken</span><Heading title="登录控制台" description="使用受邀账号登录，创建 API 密钥并查看每笔调用费用。" />
-    <label>邮箱<input type="email" name="email" autoComplete="username" required /></label>
-    <label>密码<input type="password" name="password" autoComplete="current-password" required /></label>
-    <ErrorNote error={error} /><button className="primary" disabled={!ready || busy}>{busy ? '正在登录…' : '登录'}</button>
+    <label>邮箱<input type="email" name="email" autoComplete="username" readOnly={challenge} required /></label>
+    <label hidden={challenge}>密码<input type="password" name="password" autoComplete="current-password" readOnly={challenge} required /></label>
+    {challenge && <><label key={recovery?'recovery':'code'}>{recovery?'一次性恢复码':'验证器验证码'}
+      <input name={recovery?'recovery':'code'} type={recovery?'password':'text'} autoComplete="one-time-code" autoFocus
+        inputMode={recovery?'text':'numeric'} pattern={recovery?'[a-f0-9]{32}':'[0-9]{6}'} required/></label>
+      {recovery && <p>提交恢复码会解除现有验证器，并使其他控制台会话失效。</p>}
+      <button type="button" disabled={busy} onClick={()=>{setRecovery(!recovery);setError('');}}>{recovery?'使用验证器':'丢失验证器？使用恢复码'}</button>
+      <button type="button" disabled={busy} onClick={()=>{setChallenge(false);setRecovery(false);setError('');}}>返回密码登录</button></>}
+    {notice && <p role="status">{notice}</p>}
+    <ErrorNote error={error} /><button className="primary" disabled={!ready || busy}>{busy ? '正在验证…' : recovery?'使用恢复码解除验证器':challenge?'验证登录':'登录'}</button>
   </form></main>;
 }
 

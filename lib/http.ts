@@ -14,7 +14,8 @@ import { keySource, validIpRange } from './key-source';
 import { catalog, complete, createKey, editKey, Fault, keyOptions, keyPage, listKeys, models, streamCompletion, updateKey } from './gateway';
 import { billing, receiveStripeWebhook, startCheckout, startPortal } from './payments';
 import { dashboard, usage, usageModels, usageTrend } from './reports';
-import { accountRevision, appOrigin, endSession, loginSession, sealSession, sessionCookie, sessionUser, setSession } from './session';
+import { appOrigin, endSession, loginSession, sealSession, sessionCookie, sessionIdentity, sessionUser, setSession } from './session';
+import {authStart,changeSecurity,loginInput,securityInput,securityStatus,verifyLogin} from './account-security';
 import { redeemCredit, walletEntries } from './wallet';
 
 const date = z.iso.datetime({ offset:true });
@@ -139,8 +140,9 @@ export async function handle(req: NextRequest) {
       throw new Fault(403,'invalid_origin','请从当前控制台发起操作。');
     }
     if (route === 'POST /api/session/login') {
-      const input = parse(z.object({email:z.email().max(254),password:z.string().min(1).max(256)}),await body(req));
+      const input = parse(loginInput,await body(req));
       const requestId = randomUUID();
+      const stamp=await authStart();
       const {data,error} = await loginSession(input.email,input.password);
       if (error?.status===429) {
         await recordLoginEvent(requestId,input.email,'rate_limited');
@@ -154,17 +156,23 @@ export async function handle(req: NextRequest) {
         await recordLoginEvent(requestId,input.email,'failure');
         throw new Fault(401,'invalid_login','邮箱或密码有误，或账号尚未验证。',requestId);
       }
-      const revision = await accountRevision(data.user.id);
-      if (revision===null) {
+      const verified=await verifyLogin(data.user.id,stamp,input.code,input.recovery).catch(async error=>{
         await recordLoginEvent(requestId,input.email,'failure');
         await endSession(data.session.access_token).catch(()=>{});
-        throw new Fault(403,'account_unavailable','账号当前不可用，请联系试点运营。',requestId);
+        throw error;
+      });
+      if (!('revision' in verified) || !verified.revision) {
+        await endSession(data.session.access_token).catch(()=>{});
+        const response=json(verified);
+        setSession(response,origin);
+        setRecentAdminAuth(response,origin);
+        return response;
       }
       await ensureWallet(data.user.id);
       await recordLoginEvent(requestId,input.email,'success',data.user.id);
       const response = json({ok:true});
       response.headers.set('x-request-id',requestId);
-      const sealed = sealSession(data.session.access_token,revision);
+      const sealed = sealSession(data.session.access_token,verified.revision);
       setSession(response,origin,sealed,data.session.expires_in);
       setRecentAdminAuth(response,origin,sealed);
       return response;
@@ -185,8 +193,17 @@ export async function handle(req: NextRequest) {
       setRecentAdminAuth(response,origin);
       return response;
     }
+    if(route==='POST /api/security'){
+      const identity=await sessionIdentity(token);
+      if(!token||!identity?.email)throw new Fault(401,'session_required','请先登录。');
+      const result=await changeSecurity(identity.id,identity.email,token,parse(securityInput,await body(req)));
+      const response=json(result);
+      if('signIn' in result){setSession(response,origin);setRecentAdminAuth(response,origin);}
+      return response;
+    }
     const user = await sessionUser(token);
     if (!user) throw new Fault(401,'session_required','请先登录。');
+    if(route==='GET /api/security')return json(await securityStatus(user));
     if (route==='GET /api/admin/settings') {
       const {before} = parse(settingsPage,Object.fromEntries(req.nextUrl.searchParams));
       return json(await readSettings(user,before));

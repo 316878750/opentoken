@@ -8,6 +8,7 @@ import test from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { Client } from 'pg';
+import { TOTP } from 'otpauth';
 import { adminCommand } from '../scripts/admin.mjs';
 import { check,enableStripeSandbox,migrate,seed } from '../scripts/database.mjs';
 import { redeemCommand } from '../scripts/redeem.mjs';
@@ -34,6 +35,7 @@ const identities = new Map([['pilot-a@example.test',primary],['pilot-b@example.t
   ['key-manager@example.test','30000000-0000-4000-8000-000000000017'],
   ['quota-owner@example.test','30000000-0000-4000-8000-000000000132'],
   ['quota-other@example.test','30000000-0000-4000-8000-000000000133'],
+  ['security@example.test','30000000-0000-4000-8000-000000000134'],
   ['usage-report@example.test','30000000-0000-4000-8000-000000000018'],
   ['cost-sources@example.test','30000000-0000-4000-8000-000000000019'],
   ['call-metrics@example.test','30000000-0000-4000-8000-000000000123'],
@@ -515,6 +517,23 @@ test('13.2 quota usage matches admission, held and settled funds, and account is
   assert.deepEqual([foreign.requestsLastMinute,foreign.occupiedKeySlots,foreign.heldMicros],[0,0,'0']);
   assert.deepEqual((await request('/api/keys?q='+key.prefix,{sessionOverride:other})).data.items,[]);
   assert.deepEqual((await request('/api/usage?request_id='+paid.data.id,{sessionOverride:other})).data.items,[]);
+});
+
+test('optional verifier gates ordinary sessions and recovery requires both the password and an unused code',async()=>{
+  const email='security@example.test',password='fixture-test-password';
+  const login=(extra={})=>request('/api/session/login',{method:'POST',body:{email,password,...extra},session:false});
+  const cookie=(await login()).headers.get('set-cookie').split(';')[0];
+  const change=body=>request('/api/security',{method:'POST',sessionOverride:cookie,body:{password,...body}});
+  const setup=await change({action:'prepare'});assert.equal(setup.status,200);
+  const otp=new TOTP({secret:setup.data.secret}),code=otp.generate();
+  assert.equal((await change({action:'enable',code})).status,200);
+  assert.equal((await request('/api/security',{sessionOverride:cookie})).status,401);
+  assert.deepEqual((await login()).data,{challenge:true});
+  assert.equal((await login({code})).status,403);
+  assert.equal((await login({password:'incorrect',recovery:setup.data.recovery})).status,401);
+  assert.deepEqual((await login({recovery:setup.data.recovery})).data,{recovered:true});
+  assert.equal((await login({recovery:setup.data.recovery})).status,403);
+  assert.deepEqual((await login()).data,{ok:true});
 });
 
 test('public readiness checks PostgreSQL and Auth without disclosing service configuration', async () => {

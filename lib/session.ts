@@ -2,14 +2,21 @@ import { createClient } from '@supabase/supabase-js';
 import type { NextRequest, NextResponse } from 'next/server';
 import { timingSafeEqual } from 'node:crypto';
 import { digest, store } from './data';
+import type { Pool, PoolClient } from 'pg';
 
 export const sessionCookie = 'opentoken_session';
 const sessionPattern = /^([\w-]+\.[\w-]+\.[\w-]+)(?:~([a-f0-9]{64}))?$/;
 
-export async function accountRevision(userId:string) {
-  const {rows:[row]} = await store().db.query<{revision:string|null}>(
-    'SELECT gateway.account_access($1)::text AS revision',[userId]);
-  return row.revision;
+export async function accountAccess(userId:string,stamp:string|null=null,db:Pool|PoolClient=store().db) {
+  const {rows:[row]}=await db.query<{revision:string|null;enabled:boolean;changed:boolean}>(`
+    SELECT gateway.account_access($1)::text || CASE WHEN s.epoch>0 THEN ':'||s.epoch ELSE '' END AS revision,
+      coalesce(s.enabled,false) AS enabled,coalesce(s.changed_at>$2::timestamptz,false) AS changed
+    FROM (SELECT $1::uuid AS user_id) u LEFT JOIN gateway.account_security s USING (user_id)`,[userId,stamp]);
+  return row;
+}
+
+export async function accountRevision(userId:string,db:Pool|PoolClient=store().db) {
+  return (await accountAccess(userId,null,db)).revision;
 }
 
 function sessionProof(token:string,revision:string) {
@@ -35,19 +42,28 @@ export async function loginSession(email: string,password: string) {
   return createAuthClient().auth.signInWithPassword({email,password});
 }
 
-export async function sessionUser(cookie: string | undefined) {
+export function validSessionProof(cookie:string|undefined,revision:string) {
+  const parsed=sessionPattern.exec(cookie??'');
+  if (!parsed) return false;
+  const [,token,proof]=parsed;
+  return proof ? timingSafeEqual(Buffer.from(proof,'hex'),sessionProof(token,revision)) : revision==='0';
+}
+
+export async function sessionIdentity(cookie: string | undefined) {
   const parsed = sessionPattern.exec(cookie ?? '');
   if (!parsed) return null;
-  const [,token,proof] = parsed;
+  const [,token] = parsed;
   const {data,error} = await createAuthClient().auth.getUser(token);
   if (error && (!error.status || error.status>=500)) throw new Error('Supabase Auth is temporarily unavailable');
   const userId = data.user?.id;
   if (!userId) return null;
   const revision = await accountRevision(userId);
   if (revision===null) return null;
-  // Cookies issued before this migration remain valid for never-suspended accounts.
-  if (!proof) return revision==='0' ? userId : null;
-  return timingSafeEqual(Buffer.from(proof,'hex'),sessionProof(token,revision)) ? userId : null;
+  return validSessionProof(cookie,revision) ? data.user : null;
+}
+
+export async function sessionUser(cookie:string|undefined) {
+  return (await sessionIdentity(cookie))?.id ?? null;
 }
 
 export async function endSession(cookie: string | undefined) {

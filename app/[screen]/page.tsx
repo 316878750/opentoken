@@ -6,9 +6,10 @@ import { sessionCookie, sessionUser } from '@/lib/session';
 import { Dashboard, IntegrationHelp, Keys, Login, Pricing, Redeem, Usage } from '../console';
 import { guidePath, helpPath, pricingPath } from '@/lib/catalog-display';
 import { NavigationMenu } from '../navigation-menu';
+import {AccountSecurity} from '../account-security';
 
-const screens = ['dashboard','pricing','keys','usage','redeem','help'] as const;
-const labels = ['概览','模型价格','API 密钥','使用记录','兑换与流水','接入帮助'];
+const screens = ['dashboard','pricing','keys','usage','redeem','help','security'] as const;
+const labels = ['概览','模型价格','API 密钥','使用记录','兑换与流水','接入帮助','账号安全'];
 
 export default async function Screen({ params,searchParams }: {
   params:Promise<{screen:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
@@ -49,6 +50,7 @@ export default async function Screen({ params,searchParams }: {
         {screen==='usage' && <Usage tz={display.timeZone} />}
         {screen==='redeem' && <Redeem tz={display.timeZone} />}
         {screen==='help' && <IntegrationHelp selection={selection}/>}
+        {screen==='security' && <AccountSecurity/>}
       </div>
     </main>
   </div>;

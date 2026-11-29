@@ -11,6 +11,8 @@ let probe: {expiresAt:number; result:Promise<boolean>} | undefined;
 async function checkDatabase() {
   const {rows:[row]} = await store().db.query<{ready:boolean}>(`SELECT
     to_regclass('gateway.stripe_sandbox') IS NOT NULL AND
+    has_table_privilege(to_regclass('gateway.account_security'),'SELECT,INSERT,UPDATE') AND
+    has_column_privilege(to_regclass('gateway.security_events'),'action','INSERT') AND
     has_column_privilege(to_regclass('gateway.api_keys'),'expires_at','SELECT') AND
     has_column_privilege(to_regclass('gateway.api_keys'),'allowed_ips','SELECT') AND
     has_column_privilege(to_regclass('gateway.wallets'),'refund_held_micros','SELECT') AND

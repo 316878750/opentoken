@@ -6,8 +6,9 @@ import { catalogPrice, guidePath, helpPath, pricingPath, type CatalogSelection }
 import { callExample, type ExampleLanguage } from '@/lib/call-example';
 
 type Rate = {groupId:string;groupName:string;model:string;maxOutputTokens:number;inputMicros:string;cacheMicros:string;outputMicros:string;multiplierBps:number;upstream:'mock'|'openai'|'compatible';streaming:boolean};
-type KeyRow = {id:string;name:string;prefix:string;status:string;groupId:string;groupName:string;rpm:number;capMicros:string|null;spentMicros:string;heldMicros:string};
-type KeyOptions = {active:Pick<KeyRow,'id'|'name'|'prefix'|'groupId'|'groupName'>[];groups:{id:string;name:string}[]};
+type KeyPolicy = {expiresAt:string|null;allowedIps:string[]};
+type KeyRow = KeyPolicy & {id:string;name:string;prefix:string;status:string;groupId:string;groupName:string;rpm:number;capMicros:string|null;spentMicros:string;heldMicros:string};
+type KeyOptions = {active:Pick<KeyRow,'id'|'name'|'prefix'|'groupId'|'groupName'>[];groups:{id:string;name:string}[];ipPolicyAvailable:boolean};
 type RequestRow = {id:string;prefix:string;model:string;status:string;reservedMicros:string;releasedMicros:string|null;standardMicros:string|null;
   chargedMicros:string|null;ledgerDeltaMicros:string|null;inputTokens:number|null;cachedTokens:number|null;outputTokens:number|null;createdAt:string;updatedAt:string;upstreamRequestId:string|null};
 type Wallet = {balanceMicros:string;heldMicros:string;refundHeldMicros?:string;availableMicros:string;asOf:string;activeKeys:number;
@@ -348,6 +349,36 @@ export function IntegrationHelp({selection}:{selection?:CatalogSelection}) {
     </section></>;
 }
 
+function localExpiry(value?:string|null) {
+  if (!value) return '';
+  const date=new Date(value);
+  return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+}
+
+function KeyAccessFields({policy,available}:{policy?:KeyPolicy;available:boolean}) {
+  return <>
+    <label>到期时间（本地时间，可选）<input type="datetime-local" name="expiresAt" defaultValue={localExpiry(policy?.expiresAt)}/></label>
+    <label>允许的 IP 或 CIDR（每行一个）<textarea name="allowedIps" rows={2} maxLength={3200}
+      defaultValue={policy?.allowedIps.join('\n')} disabled={!available && !policy?.allowedIps.length}
+      placeholder="例如 192.0.2.8 或 2001:db8::/48"/></label>
+    <p className="muted">到期时间留空表示长期有效。{available?'IP 列表留空表示不限来源，最多 64 项。':'当前入口尚未启用来源验证，已有限制可清空。'}</p>
+  </>;
+}
+
+function readKeyPolicy(form:FormData,existing?:KeyPolicy):Partial<KeyPolicy> {
+  const changes:Partial<KeyPolicy>={};
+  const local=String(form.get('expiresAt')??'');
+  if (local!==localExpiry(existing?.expiresAt)) {
+    const timestamp=local ? new Date(local).getTime() : null;
+    if (timestamp!==null && !(timestamp>Date.now())) throw new Error('请选择未来的到期时间。');
+    changes.expiresAt=timestamp!==null?new Date(timestamp).toISOString():null;
+  }
+  const ips=String(form.get('allowedIps')??'').split(/\r?\n/).map(ip=>ip.trim()).filter(Boolean);
+  if (ips.length>64) throw new Error('IP 允许列表最多 64 项。');
+  if (JSON.stringify(ips)!==JSON.stringify(existing?.allowedIps??[])) changes.allowedIps=ips;
+  return changes;
+}
+
 function readKeyCap(form:FormData) {
   const cap = String(form.get('cap') || '').trim();
   if (!cap) return null;
@@ -432,7 +463,7 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
     dialog.current?.close();
   }
   function startCreate() {
-    clear(); dialog.current?.showModal(); nameField.current?.focus();
+    clear(); nameField.current?.form?.reset(); dialog.current?.showModal(); nameField.current?.focus();
   }
   function showGuide() {
     if (!created || !saved) return;
@@ -450,11 +481,10 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
     event.preventDefault();
     if (creating || unknown) return;
     const form = new FormData(event.currentTarget);
-    let capMicros;
-    try { capMicros = readKeyCap(form); }
+    let capMicros,policy;
+    try { capMicros = readKeyCap(form); policy=readKeyPolicy(form); }
     catch (error) {
       setFormError((error as Error).message);
-      (event.currentTarget.elements.namedItem('cap') as HTMLInputElement).focus();
       return;
     }
     const controller = new AbortController();
@@ -463,7 +493,7 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
     setCreating(true); setFormError('');
     try {
       const result = await api<Omit<NewKey,'groupId'|'groupName'>>('/api/keys',{method:'POST',body:JSON.stringify({
-        name:form.get('name'),groupId,rpm:Number(form.get('rpm')),capMicros,
+        name:form.get('name'),groupId,rpm:Number(form.get('rpm')),capMicros,...policy,
       }),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(12000)])});
       if (!controller.signal.aborted) {
         setCreated({...result,groupId,groupName:groups.find(rate=>rate.groupId===groupId)?.groupName || ''});
@@ -505,10 +535,11 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
     event.preventDefault();
     if (!editing || saving) return;
     const form = new FormData(event.currentTarget);
-    const edit:{name?:string;rpm?:number;capMicros?:string|null} = {};
+    const edit:Partial<KeyPolicy> & {name?:string;rpm?:number;capMicros?:string|null} = {};
     setSaving(true); setEditError('');
     try {
       const name = String(form.get('name')).trim(), rpm = Number(form.get('rpm')), cap = readKeyCap(form);
+      Object.assign(edit,readKeyPolicy(form,editing));
       if (name!==editing.name) edit.name=name;
       if (rpm!==editing.rpm) edit.rpm=rpm;
       if (cap!==editing.capMicros) edit.capMicros=cap;
@@ -564,7 +595,10 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
       <ErrorNote error={page.error}/>
       {!page.data ? <Placeholder error={page.error}/> : page.data.items.length ? <table className="phone-records" aria-label="密钥列表"><thead><tr><th scope="col">名称与前缀</th><th scope="col">分组</th><th scope="col">状态</th><th scope="col">额度 / RPM</th><th scope="col">操作</th></tr></thead>
         <tbody>{page.data.items.map(row => <tr key={row.id}><td data-label="名称与前缀" className="record-wide">{row.name}<br/><code>{row.prefix}…</code></td><td data-label="分组">{row.groupName}</td>
-          <td data-label="状态"><span className="badge">{statusLabel(row.status)}</span></td><td data-label="额度 / RPM">{row.capMicros===null?'不限':money(row.capMicros)} / {row.rpm}</td>
+          <td data-label="状态"><span className="badge">{statusLabel(row.status)}</span>
+            {row.expiresAt && <div>{Date.parse(row.expiresAt)<=Date.now()?'已到期':'到期于'} {new Date(row.expiresAt).toLocaleString()}
+              {row.status==='active' && Date.parse(row.expiresAt)<=Date.now() && ' · 停用可释放名额'}</div>}
+            {row.allowedIps.length>0 && <div>{row.allowedIps.length} 项 IP 限制</div>}</td><td data-label="额度 / RPM">{row.capMicros===null?'不限':money(row.capMicros)} / {row.rpm}</td>
           <td data-label="操作" className="record-wide">{row.status!=='revoked' && <div className="actions"><button onClick={()=>{setEditing(row);setEditError('');editDialog.current?.showModal();}}>编辑</button>
             <button onClick={() => void changeKey(row)}>{row.status==='active'?'停用':'恢复'}</button>
             <button onClick={e => { revokeTrigger.current=e.currentTarget; setRevoke(row); revokeDialog.current?.showModal(); }}>撤销</button></div>}</td></tr>)}</tbody></table>
@@ -580,6 +614,7 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
           defaultValue={editing.capMicros===null?'':money(editing.capMicros).slice(4).replaceAll(',','')}/></label>
         <p className="muted">已消费 {money(editing.spentMicros)}，在途预占 {money(editing.heldMicros)}。保存时按最新金额核对下限。</p>
         <label>每分钟请求上限<input name="rpm" type="number" min={1} max={600} required defaultValue={editing.rpm}/></label>
+        <KeyAccessFields policy={editing} available={!!keys.data?.ipPolicyAvailable}/>
         <ErrorNote error={editError}/><div className="actions"><button className="primary" disabled={saving}>{saving?'正在保存…':'保存'}</button>
           <button type="button" disabled={saving} onClick={()=>editDialog.current?.close()}>取消</button></div>
       </form>}
@@ -599,6 +634,7 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
         <p className="muted">更换分组需要新建密钥。</p>
         <label>累计额度（USD，可选）<input name="cap" inputMode="decimal" placeholder="留空时受钱包可用余额约束" /></label>
         <label>每分钟请求上限<input name="rpm" type="number" min={1} max={600} defaultValue={20} required /></label>
+        <KeyAccessFields available={!!keys.data?.ipPolicyAvailable}/>
         <ErrorNote error={formError} />
         <div className="actions">
           {unknown ? <button type="button" onClick={() => {refreshKeys();dialog.current?.close();}}>刷新列表</button> :

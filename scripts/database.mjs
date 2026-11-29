@@ -48,7 +48,8 @@ export async function migrate(client) {
       ['004','004-trial-redemption.sql'],['005','005-stripe-sandbox.sql'],['006','006-stripe-reconciliation.sql'],
       ['007','007-paid-pilot-preparation.sql'],['008','008-admin-access.sql'],['009','009-admin-redeem-codes.sql'],
       ['010','010-managed-channels.sql'],['011','011-admin-models.sql'],['012','012-admin-users.sql'],
-      ['013','013-admin-user-deletion.sql'],['014','014-admin-log-queries.sql'],['015','015-system-settings.sql']]) {
+      ['013','013-admin-user-deletion.sql'],['014','014-admin-log-queries.sql'],['015','015-system-settings.sql'],
+      ['016','016-key-access.sql']]) {
       if ((await client.query('SELECT 1 FROM gateway.schema_migrations WHERE version=$1',[version])).rowCount) continue;
       const source = await readFile(new URL('../replica/migrations/'+file,import.meta.url),'utf8');
       await client.query(source);
@@ -133,6 +134,8 @@ export async function seed(client,email,providers=resolveLiveUpstreams()) {
 
 export async function check(client) {
   const { rows:[result] } = await client.query(`SELECT current_user AS role,
+    has_column_privilege(current_user,'gateway.api_keys','expires_at','SELECT') AND
+      has_column_privilege(current_user,'gateway.api_keys','allowed_ips','SELECT') AS key_policy_ready,
     NOT has_schema_privilege(current_user,'gateway','CREATE') AS schema_readonly,
     has_table_privilege(current_user,'gateway.wallets','SELECT') AS wallet_read,
     has_column_privilege(current_user,'gateway.wallets','user_id','INSERT') AS wallet_insert,
@@ -220,7 +223,7 @@ async function main() {
   const client = connection(action==='check' ? 'DATABASE_URL' : 'MIGRATION_DATABASE_URL');
   try {
     await client.connect();
-    if (action==='migrate') { await migrate(client); console.log('Migrations 001–015 ready.'); }
+    if (action==='migrate') { await migrate(client); console.log('Migrations 001–016 ready.'); }
     if (action==='seed') {
       await seed(client,process.env.PILOT_EMAIL?.trim());
       console.log(process.env.PILOT_EMAIL?.trim() ? 'Model catalog and one-time pilot credit ready.' : 'Model catalog ready.');

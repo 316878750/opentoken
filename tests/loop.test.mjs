@@ -33,7 +33,8 @@ const identities = new Map([['pilot-a@example.test',primary],['pilot-b@example.t
   ['release-fixture@example.test','30000000-0000-4000-8000-000000000016'],
   ['key-manager@example.test','30000000-0000-4000-8000-000000000017'],
   ['usage-report@example.test','30000000-0000-4000-8000-000000000018'],
-  ['cost-sources@example.test','30000000-0000-4000-8000-000000000019']]);
+  ['cost-sources@example.test','30000000-0000-4000-8000-000000000019'],
+  ['key-access@example.test','30000000-0000-4000-8000-000000000020']]);
 const trialCodes = {contest:'',funding:'',expired:'otc_'+'C'.repeat(32),voided:''};
 const upstreamEnv = {
   ENABLE_OPENAI:'1',UPSTREAM_MODE:'compatible',OPENAI_BASE_URL:'https://provider.example/v1',
@@ -187,7 +188,7 @@ test.before(async () => {
     windowsHide:true,stdio:['ignore','pipe','inherit'],env:{...process.env,NEXT_TELEMETRY_DISABLED:'1',
       DATABASE_URL:appDatabaseUrl,
       SUPABASE_URL:'http://127.0.0.1:'+auth.address().port,SUPABASE_PUBLISHABLE_KEY:'fixture-key',
-      SUPABASE_SECRET_KEY:'sb_secret_fixture',
+      SUPABASE_SECRET_KEY:'sb_secret_fixture',KEY_IP_INGRESS_SECRET:'aa'.repeat(32),
       STRIPE_TEST_SECRET_KEY:'sk_test_fixture',STRIPE_TEST_WEBHOOK_SECRET:'whsec_fixture',
       STRIPE_TEST_CREDIT_PRICE_ID:'price_fixture_credit',STRIPE_TEST_SUBSCRIPTION_PRICE_ID:'price_fixture_monthly',
       STRIPE_TEST_CREDIT_20_PRICE_ID:'price_fixture_credit_20',
@@ -222,7 +223,7 @@ test.after(async () => {
   if (socket) await socket.stop();
   if (database) await database.close();
 });
-async function request(path, { method = 'GET', body, token, retry, session = true, sessionOverride } = {}) {
+async function request(path, { method = 'GET', body, token, retry, session = true, sessionOverride, headers } = {}) {
   const r = await fetch(base + path, {
     method, headers: {
       ...(body ? { 'content-type': 'application/json' } : {}),
@@ -230,12 +231,81 @@ async function request(path, { method = 'GET', body, token, retry, session = tru
       ...(session && (sessionOverride || cookie) ? {cookie:sessionOverride || cookie} : {}),
       ...(token ? { authorization: 'Bearer ' + token } : {}),
       ...(retry ? { 'idempotency-key': retry } : {}),
+      ...headers,
     }, body: body ? JSON.stringify(body) : undefined,
   });
   return { status: r.status, headers: r.headers, data: r.status === 204 ? null : await r.json() };
 }
 
 const loginPayload = (email,password='fixture-test-password') => ({method:'POST',body:{email,password}});
+
+test('key expiry and trusted IPv4/IPv6 ranges deny before reservation and preserve one-time display',async()=>{
+  const email='key-access@example.test';
+  await withDatabaseOwner(()=>seed(admin,email,resolveLiveUpstreams(upstreamEnv)));
+  const sessionOverride=(await request('/api/session/login',loginPayload(email))).headers.get('set-cookie').split(';')[0];
+  const mine=(path,options={})=>request(path,{sessionOverride,...options});
+  const groupId=(await mine('/api/catalog')).data.rates.find(r=>r.model==='mock-text').groupId;
+  const allowedIps=['192.0.2.0/24','2001:db8:42::/64','198.51.100.4'];
+  const expiresAt=new Date(Date.now()+3600000).toISOString();
+  const create=policy=>mine('/api/keys',{method:'POST',body:{name:'Access policy',rpm:30,groupId,...policy}});
+  assert.equal((await create({allowedIps:['192.0.2.1/33']})).status,400);
+  const old=(await create({})).data;
+  const result=await create({allowedIps,expiresAt});
+  assert.equal(result.status,201);
+  const key=result.data;
+  const patch=body=>mine('/api/keys/'+key.id,{method:'PATCH',body});
+  const headers=ip=>({'x-opentoken-ingress':'aa'.repeat(32),'x-opentoken-client-ip':ip});
+  const models=(k,h)=>request('/v1/models',{session:false,token:k.secret,headers:h});
+  const call=(h,stream=false)=>request('/v1/chat/completions',{method:'POST',session:false,token:key.secret,headers:h,
+    body:{model:'mock-text',messages:[{role:'user',content:'policy acceptance'}],max_completion_tokens:128,stream}});
+  assert.equal((await models(old)).status,200);
+  for(const ip of ['192.0.2.255','2001:db8:42::abcd','198.51.100.4'])assert.equal((await models(key,headers(ip))).status,200);
+  const snapshot=async()=>{
+    const {data:d}=await mine('/api/dashboard');
+    const row=(await mine('/api/keys?q='+key.prefix)).data.items[0];
+    return {balance:d.balanceMicros,held:d.heldMicros,spent:row.spentMicros,keyHeld:row.heldMicros,
+      usage:(await mine('/api/usage?key_id='+key.id)).data.items.length,entries:(await mine('/api/wallet/entries')).data.items.length};
+  };
+  const before=await snapshot();
+  for(const [i,h] of [undefined,headers('192.0.3.0'),headers('2001:db8:43::1'),headers('192.0.2.1, 192.0.2.2'),
+    {'x-forwarded-for':'192.0.2.1','cf-connecting-ip':'192.0.2.1','x-opentoken-client-ip':'192.0.2.1'}].entries()){
+    assert.equal((await models(key,h)).status,403);
+    assert.equal((await call(h,i%2===1)).data.error.code,'key_ip_denied');
+  }
+  assert.deepEqual(await snapshot(),before);
+  const ok=await call(headers('192.0.2.8'));assert.equal(ok.status,200);
+  const billed=await snapshot();assert.equal(billed.usage,before.usage+1);assert.equal(billed.entries,before.entries+1);
+  assert.equal(billed.spent,'750000');assert.equal(BigInt(before.balance)-BigInt(billed.balance),BigInt(billed.spent));
+  assert.equal(billed.held,'0');assert.equal(billed.keyHeld,'0');
+  assert.equal((await patch({allowedIps:['2001:db8:42::1']})).status,200);
+  assert.equal((await call(headers('192.0.2.8'))).status,403);
+  assert.equal((await models(key,headers('2001:db8:42::1'))).status,200);
+  await database.query("UPDATE gateway.api_keys SET expires_at=clock_timestamp() WHERE id=$1",[key.id]);
+  assert.equal((await models(key,headers('2001:db8:42::1'))).data.error.code,'key_expired');
+  assert.equal((await call(headers('2001:db8:42::1'),true)).data.error.code,'key_expired');
+  assert.ok(!(await mine('/api/keys/options')).data.active.some(k=>k.id===key.id));
+  assert.deepEqual(await snapshot(),billed);
+  // A loopback ingress derives the client address from its socket.
+  const ingress=createServer(async(req,res)=>{
+    const verified=await models(key,headers(req.socket.remoteAddress));
+    res.writeHead(verified.status);res.end();
+  });
+  ingress.listen(0,'127.0.0.1');await once(ingress,'listening');
+  try {
+    assert.equal((await patch({expiresAt:null,allowedIps:['127.0.0.1']})).status,200);
+    const target='http://127.0.0.1:'+ingress.address().port;
+    assert.equal((await fetch(target)).status,200);
+    assert.equal((await models(key,{'x-opentoken-client-ip':'127.0.0.1'})).status,403);
+    assert.equal((await patch({allowedIps:['192.0.2.1']})).status,200);
+    assert.equal((await fetch(target,{headers:{'x-forwarded-for':'192.0.2.1'}})).status,403);
+  } finally {await new Promise(resolve=>ingress.close(resolve));}
+  assert.equal((await patch({expiresAt:null,allowedIps:[]})).status,200);
+  assert.equal((await models(key)).status,200);
+  for(const url of ['/api/keys','/api/keys?q='+key.prefix,'/api/keys/options']){
+    const page=(await mine(url)).data;
+    assert.ok(!JSON.stringify(page).includes(key.secret));assert.ok(JSON.stringify(page).includes(key.prefix));
+  }
+});
 
 test('the login form waits for its JSON submit handler before accepting input submission',async()=>{
   const response=await fetch(base+'/login?redirect=/pricing&model=value-chat');

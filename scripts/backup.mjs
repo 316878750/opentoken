@@ -56,6 +56,7 @@ export function backupTables(versions) {
   if (versions.length===15 && versions.at(-1)==='015') {
     return [...backupTables(versions.slice(0,-1)),'gateway.setting_versions'].sort();
   }
+  if (versions.length===16 && versions.at(-1)==='016') return backupTables(versions.slice(0,-1));
   throw new Error('Unsupported migration version for backup or restore');
 }
 const formats = `SET TIME ZONE 'UTC'; SET DateStyle TO 'ISO, YMD';

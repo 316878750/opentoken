@@ -10,6 +10,7 @@ import { listAdminModels, modelAdminInput, writeAdminModel } from './admin-model
 import { listAdminLogs, loginLogFilter, operationLogFilter } from './admin-logs';
 import { inviteAdminUser, listAdminUsers, userChangeInput, userInviteInput, userListInput, writeAdminUser } from './admin-users';
 import { ensureWallet } from './data';
+import { keySource, validIpRange } from './key-source';
 import { catalog, complete, createKey, editKey, Fault, keyOptions, keyPage, listKeys, models, streamCompletion, updateKey } from './gateway';
 import { billing, receiveStripeWebhook, startCheckout, startPortal } from './payments';
 import { dashboard, usage, usageModels, usageTrend } from './reports';
@@ -28,6 +29,8 @@ const usageFilter = z.object({
 const keyInput = z.object({
   name:z.string().trim().min(1).max(80), groupId:z.uuid(), rpm:z.int().min(1).max(600),
   capMicros:z.string().regex(/^[1-9]\d{0,14}$/).nullish(),
+  expiresAt:date.refine(v=>Date.parse(v)>Date.now(),'请选择未来的到期时间。').nullish(),
+  allowedIps:z.array(z.string().trim().max(49).refine(validIpRange)).max(64).optional(),
 });
 const keyFilter = z.strictObject({
   q:z.string().trim().max(80).optional(),status:z.enum(['active','disabled','revoked']).optional(),
@@ -112,7 +115,7 @@ export async function handle(req: NextRequest) {
       await receiveStripeWebhook(await jsonText(req,262_144),req.headers.get('stripe-signature'));
       return json({ok:true});
     }
-    if (route === 'GET /v1/models') return json(await models(bearer));
+    if (route === 'GET /v1/models') return json(await models(bearer,keySource(req.headers)));
     if (route === 'POST /v1/chat/completions') {
       const requestBody = parse(callInput,await body(req));
       const retry = req.headers.get('idempotency-key');
@@ -120,8 +123,9 @@ export async function handle(req: NextRequest) {
       if (Buffer.byteLength(requestBody.messages.map(m => m.content).join(''),'utf8')>3000) {
         throw new Fault(400,'input_too_long','首发接口限 3,000 字节文本输入。');
       }
-      if (requestBody.stream) return await streamCompletion(bearer,requestBody,retry,requestBody.stream_options?.include_usage);
-      const result = await complete(bearer,requestBody,retry);
+      const source=keySource(req.headers);
+      if (requestBody.stream) return await streamCompletion(bearer,requestBody,retry,source,requestBody.stream_options?.include_usage);
+      const result = await complete(bearer,requestBody,retry,source);
       const response = json(result);
       response.headers.set('x-request-id',result.id);
       return response;
@@ -280,7 +284,7 @@ export async function handle(req: NextRequest) {
     }
     if (route === 'POST /api/keys') {
       const input = parse(keyInput,await body(req));
-      return json(await createKey(user,input.name,input.groupId,input.rpm,input.capMicros ?? null),201);
+      return json(await createKey(user,input.name,input.groupId,input.rpm,input.capMicros ?? null,input),201);
     }
     if (path.startsWith('/api/keys/') && (method === 'PATCH' || method === 'DELETE')) {
       const id = parse(z.uuid(),path.slice('/api/keys/'.length));

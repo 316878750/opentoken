@@ -5,7 +5,7 @@ import { readSettings, settingsChange, settingsPage, writeSettings, siteDisplay 
 import { adminAccess, hasRecentAdminAuth, recordLoginEvent, setRecentAdminAuth } from './admin';
 import { issueAdminRedeem, listAdminRedeem, voidAdminRedeem } from './admin-redeem';
 import { channelDraftInput, channelProbeInput, channelDisableInput, channelPublishInput, changeChannel,
-  listChannels, probeChannel, saveChannel } from './admin-channels';
+  credentialInput,discoveryInput,registerCredential,discoverModels,listChannels, probeChannel, saveChannel } from './admin-channels';
 import { listAdminModels, modelAdminInput, writeAdminModel } from './admin-models';
 import { listAdminLogs, loginLogFilter, operationLogFilter } from './admin-logs';
 import { inviteAdminUser, listAdminUsers, userChangeInput, userInviteInput, userListInput, writeAdminUser } from './admin-users';
@@ -239,6 +239,8 @@ export async function handle(req: NextRequest) {
       return json({id,requestId},status,requestId);
     }
     if (route === 'GET /api/admin/channels') return json(await listChannels(user));
+    if (route === 'POST /api/admin/channels/credentials') return json(await registerCredential(user,parse(credentialInput,await body(req)),hasRecentAdminAuth(req,token)),201);
+    if (route === 'POST /api/admin/channels/discover') return json(await discoverModels(user,parse(discoveryInput,await body(req)).credentialRef));
     if (route === 'POST /api/admin/channels') {
       const saved = await saveChannel(user,parse(channelDraftInput,await body(req)));
       return json(saved,201,saved.requestId);

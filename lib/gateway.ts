@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { after } from 'next/server';
 import { digest, lockAccount, store, transaction } from './data';
 import { ingressBaseUrl, ipPolicyAvailable } from './key-source';
-import { channelCredentials, channelRoutingLock, type ChannelCredential } from './channel-credentials';
+import { channelCredentialRefs,channelCredentials, channelRoutingLock, type ChannelCredential } from './channel-credentials';
 import { mockCompletion, mockModel, openAiCompletion, openAiStream, UpstreamError, type CompletionInput, type TextDelta } from './upstream';
 import { resolveLiveUpstreams, type LiveUpstream } from './upstream-config.mjs';
 
@@ -43,7 +43,7 @@ const rateQuery = `SELECT r.id AS rate_id, m.id AS model_id, g.id AS group_id, m
         ELSE managed.effective AND ($1::jsonb->'credentials')->>managed.credential_ref=managed.credential_fingerprint END))`;
 const availableRateQuery = `${rateQuery} AND ${inSync}`;
 
-function routeParameters(providers=resolveLiveUpstreams(),credentials=channelCredentials()) {
+function routeParameters(credentials:Pick<ChannelCredential,'ref'|'fingerprint'>[],providers=resolveLiveUpstreams()) {
   const legacy = providers.flatMap(provider=>provider.groups.map(group=>({
     alias:provider.alias,model:provider.model,mode:provider.mode,group_code:group.code,
     max_context:provider.maxContextTokens,max_output:provider.maxOutputTokens,
@@ -59,14 +59,14 @@ function managedUpstream(rate:Rate,credentials:ChannelCredential[]):LiveUpstream
   const credential = credentials.find(entry=>entry.ref===rate.credential_ref);
   if (!credential || !rate.response_model || !rate.token_field) throw new Error('Invalid managed route');
   return {mode:credential.type,alias:rate.model,model:rate.upstream_model,responseModel:rate.response_model,
-    endpoint:credential.endpoint,apiKey:credential.apiKey,tokenField:rate.token_field,maxContextTokens:rate.max_context_tokens,
+    registeredInConsole:credential.registeredInConsole,endpoint:credential.endpoint,apiKey:credential.apiKey,tokenField:rate.token_field,maxContextTokens:rate.max_context_tokens,
     maxOutputTokens:rate.max_output_tokens,streaming:rate.streaming,inputMicros:rate.input_rate,
     cacheMicros:rate.cache_rate,outputMicros:rate.output_rate,groups:[]};
 }
 
 export async function catalog() {
   const { db } = await store();
-  const { rows } = await db.query<Rate>(availableRateQuery,[routeParameters()]);
+  const { rows } = await db.query<Rate>(availableRateQuery,[routeParameters(await channelCredentialRefs())]);
   return rows.map(r => ({groupId:r.group_id,groupName:r.group_name,model:r.model,inputMicros:r.input_rate,
       cacheMicros:r.cache_rate,outputMicros:r.output_rate,multiplierBps:r.multiplier,
       maxContextTokens:r.max_context_tokens,maxOutputTokens:r.max_output_tokens,
@@ -93,7 +93,7 @@ export async function createKey(user: string, name: string, groupId: string, rpm
     await requireKeySlot(tx,user);
     return tx.query<{id:string}>(`INSERT INTO gateway.api_keys (user_id,group_id,name,public_prefix,secret_digest,rpm_limit,spend_cap_micros,expires_at,allowed_ips)
       SELECT $2,group_id,$3,$4,$5,$6,$7,$9::timestamptz,$10::inet[] FROM (${availableRateQuery} AND g.id=$8 LIMIT 1) available RETURNING id`,
-      [routeParameters(),user,name,prefix,await digest('api-key',secret),rpm,cap,groupId,policy.expiresAt,policy.allowedIps??[]]);
+      [routeParameters(await channelCredentialRefs(tx)),user,name,prefix,await digest('api-key',secret),rpm,cap,groupId,policy.expiresAt,policy.allowedIps??[]]);
   });
   if (!rows[0]) throw new Fault(400,'invalid_group','请选择可用分组。');
   return { id:rows[0].id, name, prefix, secret };
@@ -201,7 +201,7 @@ async function findKey(header: string | null,source:string|null) {
 export async function models(header: string | null,source:string|null) {
   const key = await findKey(header,source);
   const { db } = await store();
-  const { rows } = await db.query<Rate>(availableRateQuery + ' AND g.id=$2',[routeParameters(),key.group_id]);
+  const { rows } = await db.query<Rate>(availableRateQuery + ' AND g.id=$2',[routeParameters(await channelCredentialRefs()),key.group_id]);
   return { object:'list', data:rows.map(r => ({ id:r.model, object:'model', created:0,
     owned_by:r.model===mockModel ? 'opentoken-mock' : r.route_mode==='compatible' ? 'compatible' : 'openai' })) };
 }
@@ -218,7 +218,6 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
   const { db } = await store();
   const fingerprint = retry ? (await digest('request-body',JSON.stringify(body))).toString('hex') : null;
   const providers = resolveLiveUpstreams();
-  const credentials = channelCredentials();
   const started = Date.now();
   const { id, rate, hold, live } = await transaction(async tx => {
     await lockAccount(tx,key.user_id);
@@ -235,7 +234,8 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
       if (existing) throw new Fault(409,existing.fingerprint === fingerprint ? 'duplicate_request' : 'idempotency_conflict',
         existing.fingerprint === fingerprint ? `请求已受理（${existing.status}），请查看使用记录。` : '该幂等键已用于其他请求。',existing.id);
     }
-    const { rows:[quote] } = await tx.query<Rate>(rateQuery + ' AND g.id=$2 AND m.code=$3',[routeParameters(providers,credentials),key.group_id,body.model]);
+    const credentials = body.model===mockModel ? [] : await channelCredentials(tx);
+    const { rows:[quote] } = await tx.query<Rate>(rateQuery + ' AND g.id=$2 AND m.code=$3',[routeParameters(credentials,providers),key.group_id,body.model]);
     if (!quote || body.max_completion_tokens > quote.max_output_tokens) {
       throw new Fault(400,'unsupported_model_or_limit','请选择可用模型，并将输出上限设为 1 至 128。');
     }

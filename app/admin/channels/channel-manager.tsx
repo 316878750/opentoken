@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect,useRef,useState, type FormEvent } from 'react';
+import {CredentialEditor,type Credential} from './credential-editor';
 import { api, ApiError, useData } from '../../console';
 import { ActionFeedback } from '../list-controls';
 
@@ -16,7 +17,7 @@ type Draft = {name:string;credentialRef:string;notes?:string;bindings:Binding[];
 type Version = {id:string;name:string;type:string;bindings:Pair[];probes:{binding:number;status:string;elapsedMs:number|null}[];
   publishedAt:string|null;endpoint?:string|null;credentialAvailable?:boolean;credentialRef?:string;policy?:Policy;testModel?:TestModel};
 type Channel = {id:string;enabled:boolean;active:Version|null;draft:Version|null;history:Version[]};
-type ChannelData = {items:Channel[];canWrite:boolean;options?:Pair[];credentials?:{ref:string;type:string;endpoint:string;available:boolean}[];
+type ChannelData = {items:Channel[];canWrite:boolean;options?:(Pair & {upstreamModel:string})[];credentials?:Credential[];
   legacy?:(Pair & {status:'managed'|'ready'|'mismatch';credentialRegistered:boolean})[]};
 
 function emptyBinding():Binding { return {model:'',group:'',upstreamModel:'',streaming:false,tokenField:'max_tokens'}; }
@@ -33,6 +34,11 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
   const [type,setType] = useState('');
   const [selectedId,setSelected] = useState('');
   const [editing,setEditing] = useState<string|null>(null);
+  const [registering,setRegistering]=useState(false);
+  const [added,setAdded]=useState<Credential|null>(null);
+  const [discovery,setDiscovery]=useState<{ref:string;models:string[]}|null>(null);
+  const formTitle=useRef<HTMLHeadingElement>(null);
+  const detailTitle=useRef<HTMLHeadingElement>(null);
   const [draft,setDraft] = useState<Draft>(emptyDraft);
   const [reason,setReason] = useState('');
   const [rollbackId,setRollbackId] = useState('');
@@ -40,18 +46,34 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
   const [notice,setNotice] = useState('');
   const [error,setError] = useState('');
   const selected = data?.items.find(item=>item.id===selectedId);
-  const availableCredentials = data?.credentials ?? [];
+  const credentials=data?.credentials??[];
+  const availableCredentials=added && !credentials.some(c=>c.ref===added.ref)?[added,...credentials]:credentials;
   const chosenCredential = availableCredentials.find(item=>item.ref===draft.credentialRef);
   const currentDraft = selected?.draft;
   const otherPublished = selected?.active?.id!==currentDraft?.id ? selected?.active : null;
   const rollbackVersion = selected?.history.find(version=>version.id===rollbackId);
+  useEffect(()=>{
+    if(editing!==null)formTitle.current?.focus();
+    else if(selectedId)detailTitle.current?.focus();
+  },[editing,selectedId,currentDraft?.id]);
+  function selectCredential(ref:string) {
+    setDiscovery(null);setError('');setNotice('');
+    setDraft(old=>({...old,credentialRef:ref}));
+  }
+  async function readModels(){
+    const ref=draft.credentialRef;
+    const result=await post<{models:string[]}>('/discover',{credentialRef:ref});
+    if(result){setDiscovery({ref,models:result.models});setNotice('已读取 '+result.models.length+' 个上游模型。');}
+  }
 
   function openDraft(channel?:Channel) {
     const previous = channel?.draft as (Version & Draft)|null|undefined;
     setSelected(channel?.id??'');
     setEditing(channel?.id??'');
+    setRegistering(false);setDiscovery(null);setReason('');setRollbackId('');
     setDraft(previous ? {name:previous.name,credentialRef:previous.credentialRef,bindings:previous.bindings,
-      policy:previous.policy,notes:previous.notes,testModel:previous.testModel} : emptyDraft());
+      policy:previous.policy,notes:previous.notes,testModel:previous.testModel} : {...emptyDraft(),
+        credentialRef:availableCredentials.filter(c=>c.available).length===1?availableCredentials.find(c=>c.available)!.ref:''});
     setError(''); setNotice('');
   }
 
@@ -68,10 +90,15 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
 
   async function save(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if(registering || busy)return;
+    if(!draft.bindings.length && !draft.testModel){setError('请填写独立测试模型 ID，或添加至少一条模型与分组绑定。');return;}
+    if(new Set(draft.bindings.map(b=>b.model+':'+b.group)).size!==draft.bindings.length){
+      setError('同一模型和分组只能绑定一次。');return;
+    }
     const input = {...draft,policy:{...draft.policy},bindings:draft.bindings.map(row=>({...row,
       responseModel:row.responseModel?.trim()||undefined}))};
     const result = await post<{id:string}>(editing ? '/'+editing+'/versions' : '',input);
-    if (result) { setSelected(result.id); setEditing(null); setNotice('渠道草稿已保存。'); }
+    if (result) { setSelected(result.id); setEditing(null); setNotice('渠道草稿已保存。请测试绑定，全部通过后填写变更原因并启用。'); }
   }
 
   async function probe(versionId:string,binding:number) {
@@ -123,26 +150,38 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
         {item.model} · {item.group} · {{managed:'已接管',ready:'模型与费率一致',mismatch:'模型或费率有差异'}[item.status]} ·
         {item.credentialRegistered?'已登记同一密钥引用':'待登记匹配的密钥引用'}</li>)}</ul></details>}
     </section>
-    <ActionFeedback busy={busy} message={notice} error={error}/>
+    <ActionFeedback busy={busy} message={notice} error={editing===null?error:undefined}/>
 
     {editing!==null && data?.canWrite && <form className="panel" onSubmit={save}>
-      <h2>{editing?'编辑渠道草稿':'新增渠道'}</h2>
+      <h2 ref={formTitle} tabIndex={-1}>{editing?'编辑渠道草稿':'新增渠道'}</h2>
+      <p className="muted">先登记供应商或选择已有引用，再配置模型。保存草稿后可测试连接。</p>
       <div className="filters"><label>名称<input required maxLength={80} value={draft.name} onChange={e=>setDraft({...draft,name:e.target.value})}/></label>
-        <label>已登记密钥<select required value={draft.credentialRef} onChange={e=>setDraft({...draft,credentialRef:e.target.value})}>
+        <label>已登记密钥<select required disabled={busy || registering} value={draft.credentialRef} onChange={e=>selectCredential(e.target.value)}>
           <option value="">请选择</option>{availableCredentials.map(item=><option key={item.ref} disabled={!item.available} value={item.ref}>
-            {item.ref} · {item.type==='official'?'官方 OpenAI':'OpenAI 兼容'}</option>)}</select></label>
+            {item.ref} · {item.type==='official'?'官方 OpenAI':'OpenAI 兼容'} · {new URL(item.endpoint).host}{!item.available?'（缺少 Key）':''}</option>)}</select></label>
+        {!registering && <button type="button" disabled={busy} onClick={()=>setRegistering(true)}>登记新地址和 Key</button>}
       </div>
+      {registering && <CredentialEditor disabled={busy} onBusy={setBusy} onCancel={()=>setRegistering(false)}
+        onRegistered={entry=>{setAdded(entry);selectCredential(entry.ref);setRegistering(false);channels.refresh();}}/>}
       {chosenCredential && <p>请求地址 {chosenCredential.endpoint}</p>}
       <label>备注<input maxLength={300} value={draft.notes??''} onChange={e=>setDraft({...draft,notes:e.target.value})}/></label>
-      <label>独立测试模型 ID（可选）<input value={draft.testModel?.upstreamModel??''} onChange={e=>setDraft({...draft,
+      <button type="button" disabled={busy || registering || !chosenCredential?.available} onClick={readModels}>获取上游模型列表</button>
+      {discovery?.ref===draft.credentialRef && discovery && <label>上游模型列表<select value={draft.testModel?.upstreamModel??''} onChange={e=>setDraft({...draft,
+        testModel:e.target.value?{upstreamModel:e.target.value,streaming:false,tokenField:chosenCredential?.type==='official'?'max_completion_tokens':'max_tokens'}:undefined})}>
+        <option value="">选择测试模型（也可手填）</option>{discovery.models.map(id=><option key={id}>{id}</option>)}</select></label>}
+      <datalist id="upstream-models">{discovery?.ref===draft.credentialRef && discovery.models.map(id=><option key={id} value={id}/>)}</datalist>
+      <label>独立测试模型 ID（可选）<input list="upstream-models" value={draft.testModel?.upstreamModel??''} onChange={e=>setDraft({...draft,
         testModel:e.target.value?{upstreamModel:e.target.value,streaming:false,
           tokenField:chosenCredential?.type==='official'?'max_completion_tokens':'max_tokens'}:undefined})}/></label>
       <h3>模型与分组绑定</h3>
+      <p>选用已有费率的模型与分组。新增对外模型、分组或费率请前往<a href="/admin/models" target="_blank" rel="noreferrer">模型管理</a>，保存后在此<button type="button" disabled={busy} onClick={channels.refresh}>刷新可绑定项</button>。</p>
       {draft.bindings.map((row,index)=><fieldset key={index}><legend>绑定 {index+1}</legend><div className="filters">
         <label>对外模型与分组<select required value={row.model?row.model+':'+row.group:''} onChange={event=>{
-          const [model,group] = event.target.value.split(':'); updateBinding(index,{model,group});
+          const [model,group] = event.target.value.split(':');
+          const pair=data.options?.find(p=>p.model===model && p.group===group);
+          updateBinding(index,{model,group,upstreamModel:row.upstreamModel || draft.testModel?.upstreamModel || pair?.upstreamModel || model});
         }}><option value="">请选择</option>{data.options?.map(pair=><option key={pair.model+':'+pair.group} value={pair.model+':'+pair.group}>{pair.model} · {pair.group}</option>)}</select></label>
-        <label>供应商模型 ID<input required value={row.upstreamModel} onChange={e=>updateBinding(index,{upstreamModel:e.target.value})}/></label>
+        <label>供应商模型 ID<input required list="upstream-models" value={row.upstreamModel} onChange={e=>updateBinding(index,{upstreamModel:e.target.value})}/></label>
         <label>返回模型 ID（可选）<input value={row.responseModel??''} onChange={e=>updateBinding(index,{responseModel:e.target.value})}/></label>
         <label>输出上限字段<select value={row.tokenField} onChange={e=>updateBinding(index,{tokenField:e.target.value==='max_tokens'?'max_tokens':'max_completion_tokens'})}>
           <option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option></select></label>
@@ -174,12 +213,13 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
           <label key={model}><input type="checkbox" checked={policy.autoPublishModels.includes(model)} onChange={e=>setDraft({...draft,
             policy:{...policy,autoPublishModels:e.target.checked?[...policy.autoPublishModels,model]:policy.autoPublishModels.filter(item=>item!==model)}})}/>{model}</label>)}
       </details>
-      <div className="actions"><button className="primary" disabled={busy}>保存草稿</button>
+      {error && <p className="error" role="alert">{error}</p>}
+      <div className="actions"><button className="primary" disabled={busy || registering || !chosenCredential?.available}>保存草稿</button>
         <button type="button" disabled={busy} onClick={()=>setEditing(null)}>取消</button></div>
     </form>}
 
     {selected && currentDraft && editing===null && <section className="panel">
-      <h2>{currentDraft.name}</h2>
+      <h2 ref={detailTitle} tabIndex={-1}>{currentDraft.name}</h2>
       <p>当前生效版本 {selected.enabled ? selected.active?.id : '无'}</p>
       <p>草稿版本 {currentDraft.id}{currentDraft.endpoint && <> · {currentDraft.endpoint}</>}</p>
       {otherPublished && <>
@@ -193,7 +233,9 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
           </li>;
         })}</ul>
       </>}
-      {currentDraft.testModel && data?.canWrite && <button disabled={busy} onClick={()=>void probe(currentDraft.id,-1)}>测试 {currentDraft.testModel.upstreamModel}</button>}
+      {currentDraft.testModel && data?.canWrite && <p><button disabled={busy || !currentDraft.credentialAvailable} onClick={()=>void probe(currentDraft.id,-1)}>测试 {currentDraft.testModel.upstreamModel}</button>
+        {' · '}{statusLabels[tested(currentDraft,-1)?.status??'']??'未测试'}</p>}
+      {!currentDraft.bindings.length && <p>要启用此渠道，请在编辑草稿中添加至少一条模型与分组绑定，再测试该绑定。</p>}
       <ul>{currentDraft.bindings.map((item,index)=>{const result=tested(currentDraft,index);return <li key={item.model+':'+item.group}>
         {item.model} · {item.group} · {result ? statusLabels[result.status] : '未测试'}{result?.elapsedMs!=null && ` · ${result.elapsedMs} ms`}{' '}
         {data?.canWrite && <button disabled={busy} onClick={()=>void probe(currentDraft.id,index)}>测试绑定</button>}

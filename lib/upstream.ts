@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import * as z from 'zod';
+import { channelFetchOptions } from './channel-transport.mjs';
 import { resolveLiveUpstream } from './upstream-config.mjs';
 
 export { upstreamModel } from './upstream-config.mjs';
@@ -63,6 +64,7 @@ async function fetchCompletion(input:CompletionInput,upstream:LiveUpstream,strea
   let response: Response;
   try {
     response = await fetcher(upstream.endpoint,{
+      ...channelFetchOptions(upstream.registeredInConsole),
       method:'POST',headers:{Authorization:'Bearer '+upstream.apiKey,'Content-Type':'application/json'},
       body:JSON.stringify({model:upstream.model,messages:input.messages,[upstream.tokenField]:input.max_completion_tokens,
         stream,...(stream ? {stream_options:{include_usage:true}} : {}),

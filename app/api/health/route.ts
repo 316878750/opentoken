@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { digest, store } from '@/lib/data';
-import { channelCredentials } from '@/lib/channel-credentials';
+import { channelCredentialRefs } from '@/lib/channel-credentials';
 import { appOrigin } from '@/lib/session';
 import { resolveLiveUpstreams } from '@/lib/upstream-config.mjs';
 
@@ -62,7 +62,7 @@ async function checkAuth() {
 async function checkRuntime() {
   digest('health','readiness');
   resolveLiveUpstreams();
-  channelCredentials();
+  await channelCredentialRefs();
 }
 
 function ready() {

@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import * as z from 'zod';
 import { adminRole } from './admin';
-import { channelCredentials, channelRoutingLock, type ChannelCredential } from './channel-credentials';
-import { store, transaction } from './data';
+import { channelCredentials, channelRoutingLock, completionEndpoint, environmentCredentials, sealCredential, type ChannelCredential } from './channel-credentials';
+import { channelFetchOptions } from './channel-transport.mjs';
+import { digest,store, transaction } from './data';
 import { Fault } from './gateway';
 import { openAiCompletion, openAiStream, UpstreamError, mockModel } from './upstream';
 import { resolveLiveUpstreams, type LiveUpstream } from './upstream-config.mjs';
@@ -21,6 +22,9 @@ export const channelDraftInput = z.strictObject({name:z.string().trim().min(1).m
   credentialRef:z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),bindings:z.array(binding).max(20),testModel:probeModel.optional(),
   policy,notes:z.string().trim().max(300).optional()});
 export const channelProbeInput = z.strictObject({versionId:z.uuid(),binding:z.int().min(-1).max(19)});
+export const credentialInput = z.strictObject({operationId:z.uuid(),type:z.enum(['official','compatible']),
+  baseUrl:z.string().trim().max(500),apiKey:z.string().trim().min(1).max(4096).regex(/^[\x21-\x7e]+$/)});
+export const discoveryInput=z.strictObject({credentialRef:z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/)});
 const reasonSchema = z.string().trim().min(3).max(160);
 export const channelPublishInput = z.strictObject({versionId:z.uuid(),reason:reasonSchema});
 export const channelDisableInput = z.strictObject({reason:reasonSchema});
@@ -45,8 +49,8 @@ async function audit(tx:PoolClient,userId:string,requestId:string,action:Action,
   await tx.query('SELECT gateway.audit_channel($1,$2,$3,$4,$5,$6)',[userId,requestId,'channel.'+action,outcome,reason,JSON.stringify(details)]);
 }
 
-function effectiveCredential(version:Version) {
-  const credential = channelCredentials().find(item=>item.ref===version.credential_ref && item.fingerprint===version.credential_fingerprint);
+function effectiveCredential(version:Version,registry:ChannelCredential[]) {
+  const credential = registry.find(item=>item.ref===version.credential_ref && item.fingerprint===version.credential_fingerprint);
   if (!credential) throw new Fault(409,'channel_credential_changed','原密钥引用已缺失、撤销或变更，请建立新版本。');
   return credential;
 }
@@ -99,8 +103,8 @@ async function validatePolicy(tx:PoolClient,channelId:string,config:Config) {
   }
 }
 
-function rejectSecretText(text:string) {
-  if (channelCredentials().some(key=>key.apiKey && text.includes(key.apiKey))) {
+function rejectSecretText(text:string,registry:ChannelCredential[]) {
+  if (registry.some(key=>key.apiKey && text.includes(key.apiKey))) {
     throw new Fault(400,'channel_secret_in_text','请勿在渠道信息或变更原因填入密钥。');
   }
 }
@@ -111,8 +115,9 @@ export async function saveChannel(userId:string,draft:Draft,id?:string) {
   const {name,credentialRef,...config} = draft;
   return transaction(async tx=>{
     await requireAdmin(tx,userId);
-    rejectSecretText([name,config.notes??'',JSON.stringify(draft)].join('\n'));
-    const credential = channelCredentials().find(entry=>entry.ref===credentialRef && entry.fingerprint);
+    const registry=await channelCredentials(tx);
+    rejectSecretText([name,config.notes??'',JSON.stringify(draft)].join('\n'),registry);
+    const credential = registry.find(entry=>entry.ref===credentialRef && entry.fingerprint);
     if (!credential) throw new Fault(400,'channel_credential_missing','请选择服务端已登记且可用的密钥引用。');
     if (config.bindings.some(item=>item.model===mockModel) || new Set(config.bindings.map(item=>item.model+' '+item.group)).size!==config.bindings.length) {
       throw new Fault(400,'channel_binding_duplicate','同一个模型与分组只能绑定一次，模拟模型由系统管理。');
@@ -132,12 +137,67 @@ export async function saveChannel(userId:string,draft:Draft,id?:string) {
   });
 }
 
+export async function registerCredential(user:string,input:z.infer<typeof credentialInput>,recent:boolean) {
+  return transaction(async tx=>{
+    await requireAdmin(tx,user);
+    if(!recent)throw new Fault(403,'admin_recent_auth_required','请重新登录后登记供应商密钥。');
+    let endpoint:string;
+    try {
+      if(input.type==='official' && input.baseUrl)throw new Error();
+      endpoint=input.type==='official'?'https://api.openai.com/v1/chat/completions':completionEndpoint(input.baseUrl);
+    }catch{throw new Fault(400,'channel_endpoint_invalid','请填写供应商的公网 HTTPS API 地址，保留 /v1 等路径，不含端口、账号或查询参数。');}
+    if(endpoint.includes(input.apiKey))throw new Fault(400,'channel_endpoint_invalid','API 地址中不能包含供应商密钥。');
+    const ref='db-'+input.operationId;
+    if(environmentCredentials().some(item=>item.ref===ref))throw new Fault(409,'channel_reference_used','密钥引用已被占用。');
+    const fingerprint=digest('channel-credential',JSON.stringify([ref,input.type,endpoint,input.apiKey])).toString('hex');
+    const ciphertext=sealCredential(ref,input.type,endpoint,input.apiKey);
+    const inserted=await tx.query('INSERT INTO gateway.channel_secrets(ref,adapter,endpoint,ciphertext,fingerprint) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',
+      [ref,input.type,endpoint,ciphertext,fingerprint]);
+    if(inserted.rowCount)await audit(tx,user,randomUUID(),'create','credential_registered',{credentialRef:ref,type:input.type});
+    else {
+      const {rows:[old]}=await tx.query('SELECT fingerprint FROM gateway.channel_secrets WHERE ref=$1',[ref]);
+      if(old?.fingerprint!==fingerprint)throw new Fault(409,'credential_operation_reused','登记内容已变更，请重新登记。');
+    }
+    return {ref,type:input.type,endpoint,available:true};
+  });
+}
+
+export async function discoverModels(user:string,ref:string) {
+  const credential=await transaction(async tx=>{
+    await requireAdmin(tx,user);
+    const sandbox=await tx.query('SELECT 1 FROM gateway.stripe_sandbox WHERE enabled');
+    if(sandbox.rowCount || process.env.ENABLE_OPENAI!=='1')throw new Fault(409,'channel_discovery_disabled','当前环境已关闭上游连接，可手动填写模型 ID。');
+    const entry=(await channelCredentials(tx)).find(item=>item.ref===ref && item.fingerprint);
+    if(!entry)throw new Fault(400,'channel_credential_missing','请选择已登记且可用的密钥。');
+    return entry;
+  });
+  const key=credential.apiKey;
+  try{
+    const url=new URL(credential.endpoint.replace(/\/chat\/completions$/,'/models'));
+    const r=await fetch(url,{...channelFetchOptions(credential.registeredInConsole),headers:{Authorization:'Bearer '+key},
+      redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10000)});
+    if(!r.ok || !r.body){await r.body?.cancel();throw new Error();}
+    const reader=r.body.getReader(), chunks:Uint8Array[]=[];
+    let size=0;
+    for(;;){
+      const {value,done}=await reader.read();if(done)break;
+      size+=value.byteLength;
+      if(size>1048576){await reader.cancel();throw new Error();}
+      chunks.push(value);
+    }
+    const rows=JSON.parse(Buffer.concat(chunks).toString('utf8')).data;
+    if(!Array.isArray(rows))throw new Error();
+    const ids=rows.map(row=>row?.id).filter((id):id is string=>typeof id==='string' && upstreamId.safeParse(id).success && !id.includes(key));
+    return {models:[...new Set(ids)].sort()};
+  }catch{throw new Fault(502,'channel_discovery_failed','无法读取供应商模型列表，请核对地址、密钥和模型目录权限，也可手动填写模型 ID。');}
+}
+
 export async function listChannels(userId:string) {
   const role = await adminRole(userId);
   if (role!=='system_admin' && role!=='operator') throw new Fault(403,'channel_forbidden','当前账号没有渠道查看权限。');
   const canWrite = role==='system_admin';
   const {db} = await store();
-  const registry = channelCredentials();
+  const registry = await channelCredentials(db);
   const {rows} = await db.query<Channel & {versions:(Version & {probes:Probe[]})[]}>(`SELECT c.*,coalesce((SELECT jsonb_agg(v) FROM (
     SELECT v.*,coalesce((SELECT jsonb_agg(p) FROM (SELECT DISTINCT ON (binding) binding,status,elapsed_ms AS "elapsedMs"
       FROM gateway.channel_probes WHERE version_id=v.id ORDER BY binding,started_at DESC,id DESC) p),'[]'::jsonb) AS probes
@@ -173,7 +233,7 @@ export async function listChannels(userId:string) {
     return {model:provider.alias,group:group.code,status:stored?.managed?'managed':matches?'ready':'mismatch',
       credentialRegistered:registry.some(entry=>entry.endpoint===provider.endpoint && entry.apiKey===provider.apiKey)};
   }));
-  const options = pairs.map(({model,group})=>({model,group}));
+  const options = pairs.map(({model,group,upstreamModel})=>({model,group,upstreamModel}));
   return {items,canWrite,options,credentials:registry.map(({ref,type,endpoint,fingerprint})=>({ref,type,endpoint,available:!!fingerprint})),
     legacy,policyExecution:'single_route'};
 }
@@ -186,7 +246,7 @@ export async function probeChannel(userId:string,channelId:string,{versionId,bin
     const sandbox = await tx.query('SELECT 1 FROM gateway.stripe_sandbox WHERE enabled');
     if (sandbox.rowCount || process.env.ENABLE_OPENAI!=='1') throw new Fault(409,'channel_probe_disabled','当前环境已关闭真实上游请求。');
     const version = await getVersion(tx,channelId,versionId);
-    const credential = effectiveCredential(version);
+    const credential = effectiveCredential(version,await channelCredentials(tx));
     const candidate = index===-1 ? version.config.testModel : version.config.bindings[index];
     if (!candidate) throw new Fault(400,'channel_probe_model_missing','请选择该版本中的测试模型。');
     if (candidate.streaming && process.env.ENABLE_UPSTREAM_STREAMING!=='1') {
@@ -204,6 +264,7 @@ export async function probeChannel(userId:string,channelId:string,{versionId,bin
 
   const maxTokens = Math.min(price?.max_output_tokens??8,8);
   const upstream:LiveUpstream = {mode:credential.type,endpoint:credential.endpoint,apiKey:credential.apiKey,
+    registeredInConsole:credential.registeredInConsole,
     model:candidate.upstreamModel,responseModel:candidate.responseModel??candidate.upstreamModel,tokenField:candidate.tokenField,
     streaming:candidate.streaming,alias:candidate.upstreamModel,groups:[],maxContextTokens:128,maxOutputTokens:maxTokens,
     inputMicros:price?.input_rate??'0',cacheMicros:price?.cache_rate??'0',outputMicros:price?.output_rate??'0'};
@@ -240,7 +301,8 @@ export async function changeChannel(userId:string,channelId:string,action:'enabl
       const sandbox = await tx.query('SELECT 1 FROM gateway.stripe_sandbox WHERE enabled');
       if (sandbox.rowCount || process.env.ENABLE_OPENAI!=='1') throw new Fault(409,'channel_publish_disabled','当前环境已关闭真实上游请求。');
     }
-    rejectSecretText(reason);
+    const registry=await channelCredentials(tx);
+    rejectSecretText(reason,registry);
     await tx.query('SELECT pg_advisory_xact_lock($1)',[channelRoutingLock]);
     const channel = await getChannel(tx,channelId);
     if (action==='disable') {
@@ -257,7 +319,7 @@ export async function changeChannel(userId:string,channelId:string,action:'enabl
       throw new Fault(409,'channel_rollback_unavailable','仅能对启用的渠道回退到已发布版本。');
     }
     if (!version.config.bindings.length) throw new Fault(409,'channel_binding_required','至少绑定一个模型与分组。');
-    effectiveCredential(version);
+    effectiveCredential(version,registry);
     await validatePolicy(tx,channelId,version.config);
     const resolved = await resolveBindings(tx,version.config.bindings);
     const {rows:probes} = await tx.query<{binding:number;status:string;rate_id:string|null}>(latestProbes,[version.id]);

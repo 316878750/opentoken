@@ -1,5 +1,7 @@
 # OpenToken 开发进度表
 
+**渠道管理新增供应商已通过隔离验收，待正式发布。** 系统管理员可在后台登记供应商 HTTPS 地址和 Key，或复用已有引用；获取模型列表或手填 ID 后绑定模型、分组并测试。桌面和手机均走通登记至测试，隔离上游覆盖启停、轮换、回退和按版本结算。正式试点发布需先跑迁移 018。8.3 正式付费试点继续暂停。[接入流程与调研证据](stage9-channel-outline.md#新供应商接入修订) · [开发分支](https://github.com/316878750/opentoken/tree/codex/channel-onboarding)
+
 **石墨色工作台已上线 Render 正式试点。** 2026 年 11 月 29 日，Chrome 桌面（1360 × 900）和手机触控视口（390 × 844）分别从匿名广场完成登录与查账。8.3 正式付费试点继续暂停。[体验广场](https://opentoken-pilot.onrender.com/) · [发布提交](https://github.com/316878750/opentoken/commit/992a15856c096e3616f5f759c8922832da682aac) · [界面规范](design/components.md)
 
 | 正式验收项 | 两种视口的结果 |

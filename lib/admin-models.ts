@@ -61,11 +61,11 @@ export async function listAdminModels(userId:string):Promise<AdminModelCatalog> 
       FROM gateway.models m
     ) item),'[]'::jsonb) AS models,
       coalesce((SELECT jsonb_agg(jsonb_build_object('code',g.code,'name',g.name,'enabled',g.enabled) ORDER BY g.code)
-        FROM gateway.pricing_groups g),'[]'::jsonb) AS groups`,[JSON.stringify(availableCredentials())]);
+        FROM gateway.pricing_groups g),'[]'::jsonb) AS groups`,[JSON.stringify(availableCredentials(await channelCredentials()))]);
   return {...catalog,canWrite:role==='system_admin'};
 }
 
-function availableCredentials(registry:ChannelCredential[]=channelCredentials()) {
+function availableCredentials(registry:ChannelCredential[]) {
   if (process.env.ENABLE_OPENAI!=='1') return {};
   return Object.fromEntries(registry.filter(item=>item.fingerprint).map(item=>[item.ref,item.fingerprint]));
 }
@@ -87,7 +87,7 @@ const errors:Record<string,[number,string]> = {
 
 export async function writeAdminModel(userId:string,{action,payload}:ModelAdminAction,recent:boolean) {
   const requestId = randomUUID();
-  const registry = channelCredentials();
+  const registry = await channelCredentials();
   const providers = resolveLiveUpstreams();
   const configured = [...registry,...providers];
   if (configured.some(item=>item.apiKey && Object.values(payload).some(value=>typeof value==='string' && value.includes(item.apiKey)))) {

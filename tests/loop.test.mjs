@@ -1532,11 +1532,28 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
     ({name,credentialRef,bindings:[binding],policy});
   assert.equal((await request(basePath,{sessionOverride:userCookie})).status,403);
   assert.equal((await post('',draft('Denied','blue'),operatorCookie)).status,403);
+  const registration={operationId:crypto.randomUUID(),type:'compatible',baseUrl:'https://managed-provider.example/v1',apiKey:'test-provider-blue'};
+  assert.equal((await post('/credentials',registration,operatorCookie)).status,403);
+  assert.equal((await post('/credentials',registration,adminCookie.split('; ').filter(c=>!c.startsWith('opentoken_admin_recent=')).join('; '))).status,403);
+  assert.equal((await post('/credentials',{...registration,baseUrl:'http://invalid.example'})).status,400);
+  const createdCredential=await post('/credentials',registration);
+  assert.equal(createdCredential.status,201);
+  const {ref}=createdCredential.data;
+  assert.equal((await post('/credentials',registration)).data.ref,ref);
+  assert.equal((await post('/credentials',{...registration,apiKey:'different-value'})).status,409);
+  assert.doesNotMatch(JSON.stringify(createdCredential.data),/test-provider-blue|ciphertext/);
+  const stored=await database.query('SELECT ciphertext FROM gateway.channel_secrets WHERE ref=$1',[ref]);
+  assert.equal(Buffer.from(stored.rows[0].ciphertext).includes(Buffer.from(registration.apiKey)),false);
+  const audited=await withDatabaseOwner(()=>database.query("SELECT details FROM gateway.admin_audit_events WHERE reason='credential_registered' AND details->>'credentialRef'=$1",[ref]));
+  assert.equal(audited.rows.length,1);
+  assert.doesNotMatch(JSON.stringify(audited.rows),/test-provider-blue|ciphertext/);
+  assert.equal((await post('/discover',{credentialRef:ref},operatorCookie)).status,403);
+  assert.deepEqual((await post('/discover',{credentialRef:ref})).data.models,['vendor/managed']);
   const standby = await post('',{...draft('Standby','green'),bindings:[{...binding,streaming:true}]});
   assert.equal(standby.status,201);
   const policy = {priority:20,weight:60,automaticFailover:true,standbyChannelId:standby.data.id,
     failoverThreshold:4,failoverCooldownSeconds:120,autoPublishModels:['vendor/managed'],autoPublishGroup:'pilot',discoveryIntervalMinutes:30};
-  const first = await post('',draft('Primary','blue',policy));
+  const first = await post('',draft('Primary',ref,policy));
   assert.equal(first.status,201);
   const path = '/'+first.data.id;
   const oldVersion = first.data.versionId;
@@ -1596,7 +1613,9 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   const bad = await post(path+'/versions',draft('Primary','rejected',policy));
   assert.equal((await post(path+'/test',{versionId:bad.data.versionId,binding:0})).data.status,'auth_failed');
   assert.equal((await post(path+'/enable',{versionId:bad.data.versionId,reason})).status,409);
-  const rotated = await post(path+'/versions',{...draft('Primary','green',policy),bindings:[{...binding,streaming:true}]});
+  const replacement=await post('/credentials',{...registration,operationId:crypto.randomUUID(),apiKey:'test-provider-green'});
+  assert.equal(replacement.status,201);
+  const rotated = await post(path+'/versions',{...draft('Primary',replacement.data.ref,policy),bindings:[{...binding,streaming:true}]});
   assert.equal(rotated.status,201);
   assert.equal((await post(path+'/test',{versionId:rotated.data.versionId,binding:0})).data.status,'passed');
   assert.equal((await post(path+'/enable',{versionId:rotated.data.versionId,reason},adminCookie.split('; ')[0])).status,403);
@@ -1635,6 +1654,11 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   assert.equal(await legacyListed(),true);
   assert.equal((await post(imported+'/disable',{reason})).status,200);
   assert.equal(await legacyListed(),false);
+  if(process.env.OPENTOKEN_PLAYWRIGHT_MODULE){
+    const {chromium}=await import(process.env.OPENTOKEN_PLAYWRIGHT_MODULE);
+    const {verifyChannelForm}=await import('./channel-browser.mjs');
+    for(const width of [1360,390])await verifyChannelForm(base,chromium,width);
+  }
 });
 
 test('model administration publishes versioned rates without changing in-flight or historical billing', async () => {

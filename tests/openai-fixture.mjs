@@ -78,6 +78,11 @@ globalThis.fetch = async (input,options) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.origin==='http://127.0.0.1' || url.origin.startsWith('http://127.0.0.1:')) return originalFetch(input,options);
   if (url.origin==='https://api.stripe.com') return stripeFixture(url,options);
+  if(url.href==='https://managed-provider.example/v1/models'){
+    if(!options.dispatcher || options.redirect!=='error' || new Headers(options.headers).get('authorization')!=='Bearer test-provider-blue')
+      return new Response(null,{status:403});
+    return Response.json({data:[{id:'vendor/managed'},{id:'vendor/managed'},{id:'test-provider-blue'},{id:'invalid id'}]});
+  }
   if (url.href==='https://managed-provider.example/v1/chat/completions') {
     const model = JSON.parse(options.body).model;
     const auth = new Headers(options.headers).get('authorization');

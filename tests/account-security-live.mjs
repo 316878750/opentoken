@@ -6,7 +6,10 @@ import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {Client} from 'pg';
-import {migrate} from '../scripts/database.mjs';
+import {migrate,seed} from '../scripts/database.mjs';
+import {rehearseKeyAndBilling,verifyPersonalBills} from './stage13-billing.mjs';
+
+const fullRehearsal=process.argv.includes('--stage13');
 
 const pgUrl=new URL(process.env.OPENTOKEN_INTEGRATION_TEST_DATABASE_URL);
 const authUrl=new URL(process.env.OPENTOKEN_TEST_GOTRUE_URL);
@@ -55,11 +58,13 @@ try{
  for(const u of [a,b]){
    const r=await fetch(authUrl.origin+'/signup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(u)});
    assert.equal(r.status,200,'local signup');const j=await r.json();u.id=j.user.id;
+   if(fullRehearsal)await seed(pg,u.email,[]);
  }
  pgUrl.username='opentoken_app';
  server=spawn(process.execPath,['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port','0'],{
    windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,SUPABASE_URL:authOrigin,SUPABASE_PUBLISHABLE_KEY:anonymous,
-    GATEWAY_SECRET:randomBytes(32).toString('hex'),DATABASE_URL:pgUrl.toString(),APP_ORIGIN:'',ENABLE_OPENAI:'0',NEXT_TELEMETRY_DISABLED:'1'}});
+    GATEWAY_SECRET:randomBytes(32).toString('hex'),DATABASE_URL:pgUrl.toString(),APP_ORIGIN:'',ENABLE_OPENAI:'0',
+    DEMO_DELAY_MS:'12000',NEXT_TELEMETRY_DISABLED:'1'}});
  let log='',base;server.stdout.on('data',x=>{log+=x;base??=log.match(/Local:\s+(http:\/\/127\.0\.0\.1:\d+)/)?.[1];});
  for(let i=0;i<100&&!base;i++)await sleep(100);assert.ok(base);
  browser=await chromium.launch({channel:process.env.OPENTOKEN_CHROME_CHANNEL||undefined});
@@ -72,17 +77,31 @@ try{
  const ok=async r=>{assert.equal(r.status(),200);return r.json();};
  const blocked=async c=>{assert.equal((await get(c,'/api/dashboard')).status(),401);assert.equal((await get(c,'/security')).status(),307);};
  await ok(await login(alice,a));await ok(await login(bob,b));
- const stale=await browser.newContext({storageState:await alice.storageState()});
- const pa=await alice.newPage(),pb=await bob.newPage();await pa.goto(base+'/security');
+ const pa=await alice.newPage(),pb=await bob.newPage();
+ let bills;
+ if(fullRehearsal){
+   phase='key onboarding, billing and rate limits';
+   for(const c of [alice,bob])assert.equal((await get(c,'/api/admin/session')).status(),403);
+   bills=await Promise.all([rehearseKeyAndBilling(pa,base,'desktop QA'),rehearseKeyAndBilling(pb,base,'mobile QA')]);
+   assert.notEqual(bills[0].id,bills[1].id);
+   await Promise.all([verifyPersonalBills(pa,base,...bills),verifyPersonalBills(pb,base,bills[1],bills[0])]);
+   console.log('Both key guides, budget/RPM denials, single debits and owner-scoped bills passed.');
+ }
  phase='password change';
  assert.equal((await change(alice,a,'password',{password:pass(),newPassword:pass()})).status(),403);
- const old=a.password,newPass=pass();
- await pa.getByRole('heading',{name:'修改密码'}).waitFor();
- const pf=pa.locator('form').filter({has:pa.getByLabel('确认新密码')});
- await pf.getByLabel('当前密码').fill(old);await pf.getByLabel(/^新密码/).fill(newPass);await pf.getByLabel('确认新密码').fill(newPass);
- await pf.getByRole('button').click();await pa.waitForURL('**/login?redirect=/security');
- await blocked(stale);assert.equal((await login(alice,a)).status(),401);
- a.password=newPass;await ok(await login(alice,a));assert.equal((await get(bob,'/api/dashboard')).status(),200);
+ async function changePassword(c,u,p){
+   const stale=await browser.newContext({storageState:await c.storageState()});
+   const old=u.password,newPass=pass();
+   await p.goto(base+'/security');
+   const pf=p.locator('form').filter({has:p.getByLabel('确认新密码')});
+   await pf.getByLabel('当前密码').fill(old);await pf.getByLabel(/^新密码/).fill(newPass);await pf.getByLabel('确认新密码').fill(newPass);
+   await pf.getByRole('button').click();await p.waitForURL('**/login?redirect=/security');
+   await blocked(stale);await stale.close();assert.equal((await login(c,u)).status(),401);
+   u.password=newPass;await ok(await login(c,u));return old;
+ }
+ const old=await changePassword(alice,a,pa);
+ assert.equal((await get(bob,'/api/dashboard')).status(),200);
+ if(fullRehearsal)await changePassword(bob,b,pb);
  phase='enroll and challenge';
  assert.equal((await change(alice,a,'prepare',{password:old})).status(),403);
  async function enroll(c,u,p){
@@ -114,11 +133,20 @@ try{
  assert.equal((await change(winner,a,'disable',{password:old,code:second.code})).status(),403);
  assert.equal((await change(winner,a,'disable',{code:second.code})).status(),403);
  phase='mobile challenge and recovery';
- await pb.goto(base+'/login?redirect=/security');
- await pb.getByLabel('邮箱').fill(b.email);await pb.getByLabel('密码',{exact:true}).fill(b.password);await pb.getByRole('button',{name:'登录',exact:true}).click();
- await pb.getByRole('button',{name:'丢失验证器？使用恢复码'}).click();await pb.getByLabel('一次性恢复码').fill(two.recovery);
- await pb.getByRole('button',{name:'使用恢复码解除验证器'}).click();await pb.getByRole('status').getByText(/恢复码已失效/).waitFor();
- assert.equal((await login(bob,b,{recovery:two.recovery})).status(),403);await ok(await login(bob,b));
+ async function recover(c,u,p,factor){
+   const previous=await browser.newContext();
+   const next=await fresh(factor.seed,factor.step);
+   await ok(await login(previous,u,{code:next.code}));
+   assert.equal((await get(previous,'/api/dashboard')).status(),200);
+   await p.goto(base+'/login?redirect=/security');
+   await p.getByLabel('邮箱').fill(u.email);await p.getByLabel('密码',{exact:true}).fill(u.password);
+   await p.getByRole('button',{name:'登录',exact:true}).click();
+   await p.getByRole('button',{name:'丢失验证器？使用恢复码'}).click();await p.getByLabel('一次性恢复码').fill(factor.recovery);
+   await p.getByRole('button',{name:'使用恢复码解除验证器'}).click();await p.getByRole('status').getByText(/恢复码已失效/).waitFor();
+   await blocked(previous);await previous.close();await blocked(c);
+   assert.equal((await login(c,u,{recovery:factor.recovery})).status(),403);await ok(await login(c,u));
+ }
+ await recover(bob,b,pb,two);
  assert.equal((await ok(await get(bob,'/api/security'))).enabled,false);assert.equal((await ok(await get(winner,'/api/security'))).enabled,true);
  phase='desktop verification and normal removal';
  const desktop=await context(1280),page=await desktop.newPage();await page.goto(base+'/login?redirect=/security');
@@ -131,6 +159,13 @@ try{
  await removal.getByLabel('验证器验证码').fill(final.code);await removal.getByRole('button').click();
  await page.waitForURL('**/login?redirect=/security');await blocked(winner);await ok(await login(alice,a));
  assert.equal((await ok(await get(alice,'/api/security'))).enabled,false);
+ if(fullRehearsal){
+   phase='desktop recovery and post-recovery account isolation';
+   const replacement=await enroll(alice,a,pa);
+   await recover(alice,a,pa,replacement);
+   await Promise.all([verifyPersonalBills(pa,base,...bills),verifyPersonalBills(pb,base,bills[1],bills[0])]);
+   console.log('Both changed passwords and recovered factors; stale sessions denied and original bills still isolated.');
+ }
  const events=(await pg.query('SELECT * FROM gateway.security_events')).rows;
  for(const action of ['password','prepare','enable','disable','recover','challenge'])assert.ok(events.some(e=>e.action===action&&e.outcome==='success'),action);
  assert.ok(events.some(e=>e.user_id===a.id&&e.action==='recover'&&e.outcome==='denied'));

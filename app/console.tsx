@@ -94,6 +94,8 @@ function Placeholder({error}:{error:string}) { return <p className="panel muted"
 export function Login({selection,pricingModel}:{selection?:CatalogSelection;pricingModel?:string}) {
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
+  const [ready,setReady] = useState(false);
+  useEffect(()=>setReady(true),[]);
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -115,7 +117,7 @@ export function Login({selection,pricingModel}:{selection?:CatalogSelection;pric
     <span className="brand">OpenToken</span><Heading title="登录控制台" description="使用受邀账号登录，创建 API 密钥并查看每笔调用费用。" />
     <label>邮箱<input type="email" name="email" autoComplete="username" required /></label>
     <label>密码<input type="password" name="password" autoComplete="current-password" required /></label>
-    <ErrorNote error={error} /><button className="primary" disabled={busy}>{busy ? '正在登录…' : '登录'}</button>
+    <ErrorNote error={error} /><button className="primary" disabled={!ready || busy}>{busy ? '正在登录…' : '登录'}</button>
   </form></main>;
 }
 

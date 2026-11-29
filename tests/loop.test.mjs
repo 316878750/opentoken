@@ -237,6 +237,13 @@ async function request(path, { method = 'GET', body, token, retry, session = tru
 
 const loginPayload = (email,password='fixture-test-password') => ({method:'POST',body:{email,password}});
 
+test('the login form waits for its JSON submit handler before accepting input submission',async()=>{
+  const response=await fetch(base+'/login?redirect=/pricing&model=value-chat');
+  assert.equal(response.status,200);
+  const html=await response.text();
+  assert.match(html,/<button\b[^>]*\bdisabled(?:=""|\s|>)[^<]*>登录<\/button>/);
+});
+
 test('keys render the selected model and group in the help link before the catalog loads',async()=>{
   const login=await request('/api/session/login',loginPayload('member@example.test'));
   assert.equal(login.status,200);

@@ -188,7 +188,7 @@ test.before(async () => {
     windowsHide:true,stdio:['ignore','pipe','inherit'],env:{...process.env,NEXT_TELEMETRY_DISABLED:'1',
       DATABASE_URL:appDatabaseUrl,
       SUPABASE_URL:'http://127.0.0.1:'+auth.address().port,SUPABASE_PUBLISHABLE_KEY:'fixture-key',
-      SUPABASE_SECRET_KEY:'sb_secret_fixture',KEY_IP_INGRESS_SECRET:'aa'.repeat(32),
+      SUPABASE_SECRET_KEY:'sb_secret_fixture',KEY_IP_INGRESS_SECRET:'aa'.repeat(32),KEY_IP_POLICY_ENABLED:'1',
       STRIPE_TEST_SECRET_KEY:'sk_test_fixture',STRIPE_TEST_WEBHOOK_SECRET:'whsec_fixture',
       STRIPE_TEST_CREDIT_PRICE_ID:'price_fixture_credit',STRIPE_TEST_SUBSCRIPTION_PRICE_ID:'price_fixture_monthly',
       STRIPE_TEST_CREDIT_20_PRICE_ID:'price_fixture_credit_20',

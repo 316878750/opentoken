@@ -6,20 +6,27 @@ import {keySource,validIpRange,ipPolicyAvailable} from '../lib/key-source.ts';
 
 test('only a configured ingress with one valid client address supplies a key source',()=>{
   const previous=process.env.KEY_IP_INGRESS_SECRET;
+  const previousEnabled=process.env.KEY_IP_POLICY_ENABLED;
   const token='af'.repeat(32);
   const from=(address,credential=token)=>keySource(new Headers({
     'x-opentoken-client-ip':address,'x-opentoken-ingress':credential,
     'x-forwarded-for':'192.0.2.1','cf-connecting-ip':'192.0.2.1',
   }));
   try {
+    delete process.env.KEY_IP_POLICY_ENABLED;
     delete process.env.KEY_IP_INGRESS_SECRET;
     assert.equal(ipPolicyAvailable(),false);assert.equal(from('192.0.2.1'),null);
     process.env.KEY_IP_INGRESS_SECRET=token;
+    assert.equal(ipPolicyAvailable(),false);
     assert.equal(from('192.0.2.1'),'192.0.2.1');assert.equal(from('2001:db8::1'),'2001:db8::1');
+    process.env.KEY_IP_POLICY_ENABLED='1';
+    assert.equal(ipPolicyAvailable(),true);
     assert.equal(from('192.0.2.1','ff'.repeat(32)),null);
     for(const address of ['','192.0.2.1:443','192.0.2.1, 192.0.2.2','fe80::1%eth0','192.0.2.0/24'])
       assert.equal(from(address),null);
   } finally {
+    if(previousEnabled===undefined)delete process.env.KEY_IP_POLICY_ENABLED;
+    else process.env.KEY_IP_POLICY_ENABLED=previousEnabled;
     if(previous===undefined)delete process.env.KEY_IP_INGRESS_SECRET;
     else process.env.KEY_IP_INGRESS_SECRET=previous;
   }

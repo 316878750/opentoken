@@ -2,12 +2,17 @@ import { timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 
 // Only the ingress may supply the address. Direct traffic has no trusted source.
-export function ipPolicyAvailable() {
+function ingressConfigured() {
   return /^[a-f0-9]{64}$/i.test(process.env.KEY_IP_INGRESS_SECRET ?? '');
 }
 
+// Admission of new policies is independent of enforcement on existing keys.
+export function ipPolicyAvailable() {
+  return process.env.KEY_IP_POLICY_ENABLED === '1' && ingressConfigured();
+}
+
 export function keySource(headers: Headers) {
-  if (!ipPolicyAvailable()) return null;
+  if (!ingressConfigured()) return null;
   const supplied = headers.get('x-opentoken-ingress') ?? '';
   const expected = Buffer.from(process.env.KEY_IP_INGRESS_SECRET!, 'utf8');
   const token = Buffer.from(supplied, 'utf8');

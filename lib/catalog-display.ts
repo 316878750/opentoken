@@ -4,6 +4,10 @@ export function guidePath({model,groupId}:CatalogSelection) {
   return '/keys?'+new URLSearchParams({model,groupId})+'#connection-guide';
 }
 
+export function helpPath({model,groupId}:CatalogSelection) {
+  return '/help?'+new URLSearchParams({model,groupId});
+}
+
 export function catalogPrice(micros:string,multiplierBps:number) {
   // USD per million tokens, with both the micro-dollar and basis-point scales.
   const digits = (BigInt(micros)*BigInt(multiplierBps)).toString().padStart(11,'0');

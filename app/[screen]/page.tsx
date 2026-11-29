@@ -3,12 +3,12 @@ import { notFound, redirect } from 'next/navigation';
 import { siteDisplay } from '@/lib/admin-settings';
 import { adminRole } from '@/lib/admin';
 import { sessionCookie, sessionUser } from '@/lib/session';
-import { Dashboard, Keys, Login, Pricing, Redeem, Usage } from '../console';
-import { guidePath } from '@/lib/catalog-display';
+import { Dashboard, IntegrationHelp, Keys, Login, Pricing, Redeem, Usage } from '../console';
+import { guidePath, helpPath } from '@/lib/catalog-display';
 import { NavigationMenu } from '../navigation-menu';
 
-const screens = ['dashboard','pricing','keys','usage','redeem'] as const;
-const labels = ['概览','模型价格','API 密钥','使用记录','兑换与流水'];
+const screens = ['dashboard','pricing','keys','usage','redeem','help'] as const;
+const labels = ['概览','模型价格','API 密钥','使用记录','兑换与流水','接入帮助'];
 
 export default async function Screen({ params,searchParams }: {
   params:Promise<{screen:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
@@ -17,11 +17,12 @@ export default async function Screen({ params,searchParams }: {
   if (screen !== 'login' && !screens.some(item => item === screen)) notFound();
   const user = await sessionUser((await cookies()).get(sessionCookie)?.value);
   const query = await searchParams;
-  const selection = (screen==='keys' || (screen==='login' && query.redirect==='/keys')) &&
+  const help=screen==='help' || (screen==='login' && query.redirect==='/help');
+  const selection = (help || screen==='keys' || (screen==='login' && query.redirect==='/keys')) &&
     (query.model!==undefined || query.groupId!==undefined) ? {
       model:typeof query.model==='string'?query.model:'',groupId:typeof query.groupId==='string'?query.groupId:'',
     } : undefined;
-  if (screen === 'login') return user ? redirect(selection?guidePath(selection):'/dashboard') : <Login selection={selection}/>;
+  if (screen === 'login') return user ? redirect(help?(selection?helpPath(selection):'/help'):selection?guidePath(selection):'/dashboard') : <Login selection={selection}/>;
   if (!user) redirect('/login?redirect=/' + screen+(selection?'&'+new URLSearchParams(selection):''));
   const [role,display] = await Promise.all([adminRole(user),siteDisplay()]);
   return <div className="shell">
@@ -43,6 +44,7 @@ export default async function Screen({ params,searchParams }: {
         {screen==='pricing' && <Pricing />}
         {screen==='usage' && <Usage tz={display.timeZone} />}
         {screen==='redeem' && <Redeem tz={display.timeZone} />}
+        {screen==='help' && <IntegrationHelp selection={selection}/>}
       </div>
     </main>
   </div>;

@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { DashboardTrend, TrendDay, UsageDay } from '@/lib/reports';
-import { catalogPrice, guidePath, type CatalogSelection } from '@/lib/catalog-display';
+import { catalogPrice, guidePath, helpPath, type CatalogSelection } from '@/lib/catalog-display';
+import { callExample, type ExampleLanguage } from '@/lib/call-example';
 
 type Rate = {groupId:string;groupName:string;model:string;maxOutputTokens:number;inputMicros:string;cacheMicros:string;outputMicros:string;multiplierBps:number;upstream:'mock'|'openai'|'compatible';streaming:boolean};
 type KeyRow = {id:string;name:string;prefix:string;status:string;groupId:string;groupName:string;rpm:number;capMicros:string|null;spentMicros:string;heldMicros:string};
@@ -33,7 +34,7 @@ export async function api<T>(url:string, options:RequestInit = {}): Promise<T> {
   if (!response.ok) {
     if (response.status===401 && url.startsWith('/api/') && url!=='/api/session/login') {
       const params = new URLSearchParams(location.search);
-      const selection = location.pathname==='/keys' && (params.has('model') || params.has('groupId'))
+      const selection = ['/keys','/help'].includes(location.pathname) && (params.has('model') || params.has('groupId'))
         ? new URLSearchParams({model:params.get('model')??'',groupId:params.get('groupId')??''}) : undefined;
       location.replace('/login?redirect='+location.pathname+(selection?'&'+selection:''));
     }
@@ -100,9 +101,9 @@ export function Login({selection}:{selection?:CatalogSelection}) {
     try {
       await api('/api/session/login',{method:'POST',body:JSON.stringify(Object.fromEntries(form)),signal:AbortSignal.timeout(22000)});
       const destination = new URLSearchParams(location.search).get('redirect');
-      const destinations = ['/dashboard','/pricing','/keys','/usage','/redeem','/admin','/admin/channels','/admin/models',
+      const destinations = ['/dashboard','/pricing','/keys','/usage','/redeem','/help','/admin','/admin/channels','/admin/models',
         '/admin/users','/admin/settings','/admin/login-logs','/admin/operation-logs'];
-      location.replace(destination==='/keys' && selection ? guidePath(selection) :
+      location.replace(destination==='/help' && selection ? helpPath(selection) : destination==='/keys' && selection ? guidePath(selection) :
         destination && destinations.includes(destination) ? destination : '/dashboard');
     } catch (error) {
       setError(error instanceof ApiError ? error.message : '登录请求暂时无法完成。');
@@ -291,36 +292,57 @@ export function Pricing() {
 type NewKey = {id:string;secret:string;name:string;groupId:string;groupName:string};
 type Step = 'form' | 'secret' | 'confirm';
 
-function CallExample({endpoint,rate}:{endpoint:string;rate:Rate}) {
+function CallExample({endpoint,rate,initialLanguage='PowerShell'}:{endpoint:string;rate:Rate;initialLanguage?:ExampleLanguage}) {
   const [notice,setNotice] = useState('');
-  const example = [
-    '& {',
-    "  $secret = Read-Host 'OpenToken API key' -AsSecureString",
-    "  $credential = [System.Net.NetworkCredential]::new('', $secret)",
-    '  $headers = @{ Authorization = "Bearer $($credential.Password)" }',
-    '  $body = @{',
-    `    model = '${rate.model}'`,
-    "    messages = @(@{ role = 'user'; content = 'Hello' })",
-    `    max_completion_tokens = ${Math.min(64,rate.maxOutputTokens)}`,
-    '    stream = $false',
-    '  } | ConvertTo-Json -Depth 4',
-    `  $result = Invoke-RestMethod -Method Post -Uri '${endpoint}/chat/completions' \``,
-    "    -Headers $headers -ContentType 'application/json' -Body $body -ErrorAction Stop",
-    '  $result.choices[0].message.content',
-    '  "OpenToken request ID: $($result.id)"',
-    '}',
-  ].join('\n');
+  const [language,setLanguage]=useState<ExampleLanguage>(initialLanguage);
+  const [stream,setStream]=useState(false);
+  const canStream=rate.streaming && language!=='PowerShell';
+  const example=callExample(endpoint,rate,language,stream);
   async function copy() {
-    try { await navigator.clipboard.writeText(example); setNotice('已复制 PowerShell 示例。'); }
+    try { await navigator.clipboard.writeText(example); setNotice('已复制 '+language+' 示例。'); }
     catch { setNotice('请选中下方示例，手动复制。'); }
   }
   return <>
-    <p>将整段粘贴到 PowerShell，按提示输入已保存的密钥。运行一次会发起一笔{rate.upstream==='mock'?'模拟':'上游'}调用，并按所选分组费率结算。</p>
-    <div className="example-bar"><strong>PowerShell · 非流式</strong><button onClick={copy}>复制示例</button></div>
-    <pre className="call-example" tabIndex={0} aria-label="PowerShell 调用示例"><code>{example}</code></pre>
+    <div className="filters"><label>示例语言<select value={language} onChange={e=>{setLanguage(e.target.value as ExampleLanguage);setNotice('');}}>
+      {['cURL','Python','PowerShell'].map(l=><option key={l}>{l}</option>)}</select></label>
+      {canStream && <label>响应方式<select value={stream?'stream':'json'} onChange={e=>{setStream(e.target.value==='stream');setNotice('');}}>
+        <option value="json">非流式 JSON</option><option value="stream">流式 SSE</option></select></label>}</div>
+    <p>{language==='cURL'?'在 Bash 中运行（需安装 curl）。':language==='Python'?'保存为 example.py，使用 Python 3 运行。':'在 PowerShell 中运行。'}
+      示例从环境变量 <code>OPENTOKEN_API_KEY</code> 或终端的隐藏输入读取本组密钥。每次运行会发起一笔{rate.upstream==='mock'?'模拟':'上游'}调用。</p>
+    <div className="example-bar"><strong>{language} · {canStream && stream?'流式':'非流式'}</strong><button onClick={copy}>复制示例</button></div>
+    <pre className="call-example" tabIndex={0} aria-label={language+' 调用示例'}><code>{example}</code></pre>
     <p role="status">{notice}</p>
-    <p>复制输出末尾的 OpenToken request ID，到<a href="/usage">使用记录</a>查询本次扣费。</p>
+    <p>复制{language==='cURL'?'响应头 X-Request-Id':'输出的 OpenToken request ID'}，到<a href="/usage">使用记录</a>查询预占、扣费和释放金额。</p>
   </>;
+}
+
+export function IntegrationHelp({selection}:{selection?:CatalogSelection}) {
+  const catalog=useData<{rates:Rate[]}>('/api/catalog');
+  const [choice,setChoice]=useState(selection?selection.groupId+'/'+selection.model:'');
+  const [endpoint,setEndpoint]=useState('');
+  useEffect(()=>setEndpoint(location.origin+'/v1'),[]);
+  const rates=catalog.data?.rates??[];
+  const selected=choice?rates.find(r=>r.groupId+'/'+r.model===choice):rates[0];
+  return <><Heading title="接入帮助" description="选定模型和分组，运行一次调用，再按请求编号核对账单。"/>
+    <section className="panel connection-guide"><h2>选择模型与分组</h2>
+      <ErrorNote error={catalog.error}/>
+      {catalog.error && <button onClick={catalog.refresh}>重新加载目录</button>}
+      {catalog.data ? rates.length ? <>
+        <label>模型与分组<select value={selected?selected.groupId+'/'+selected.model:''} onChange={e=>setChoice(e.target.value)}>
+          {!selected && <option value="">原选择已不可用，请重新选择</option>}
+          {rates.map(r=><option key={r.groupId+'/'+r.model} value={r.groupId+'/'+r.model}>{r.model} · {r.groupName}</option>)}</select></label>
+        {selected && <p>使用「{selected.groupName}」的启用密钥。完整值只在创建时显示一次。<a href={guidePath(selected)}>创建或选择该分组密钥</a></p>}
+      </> : <p>当前没有可用模型。</p> : !catalog.error && <p>正在读取模型目录…</p>}
+    </section>
+    {selected && endpoint && <section className="panel connection-guide"><h2>运行调用示例</h2>
+      <CallExample key={selected.groupId+'/'+selected.model} rate={selected} endpoint={endpoint} initialLanguage="cURL"/></section>}
+    <section className="panel"><h2>查账与错误处理</h2>
+      <p>在<a href="/usage">使用记录</a>输入网关返回的请求 ID。已结算请求的预占减去释放金额，等于<a href="/redeem">钱包流水</a>中同编号的扣款。</p>
+      <h3>余额不足（402）</h3><p><code>insufficient_balance</code> 表示可用余额不足以预占本次费用，请核对<a href="/dashboard">可用余额和在途预占</a>，或前往<a href="/redeem">兑换额度</a>。
+        如果错误码为 <code>key_budget_exceeded</code>，请在<a href="/keys">密钥管理</a>核对累计额度。</p>
+      <h3>请求限流（429）</h3><p><code>rate_limit</code> 对应该密钥的 RPM，<code>account_rate_limit</code> 对应账号共享的上限。降低请求频率，等最近一分钟的计数回落后再发起调用。</p>
+      <h3>账单待核对</h3><p>收到 <code>billing_review</code>、流中出现错误或连接中断时，请保留响应头或错误体中的请求 ID，先到<a href="/usage?status=review">待核对记录</a>或按编号查账。保留的预占会在结算或释放后更新。结果未确认时重复提交可能产生另一笔费用。</p>
+    </section></>;
 }
 
 function readKeyCap(form:FormData) {
@@ -379,6 +401,7 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
   const guideKey = activeKeys.find(key=>key.id===guideKeyId) ?? activeKeys[0];
   const guideRates = catalog.data?.rates.filter(rate=>rate.groupId===guideKey?.groupId && (!selection || rate.model===selection.model)) ?? [];
   const guideRate = guideRates.find(rate=>rate.model===guideModel) ?? guideRates[0];
+  const helpSelection=guideRate || targetRate;
   const groups = selection ? (targetRate?[targetRate]:[]) : [...new Map(catalog.data?.rates.map(rate => [rate.groupId,rate])).values()];
   const demoAllowed = (!selection || selection.model==='mock-text') &&
     catalog.data?.rates.some(rate=>rate.groupId===created?.groupId && rate.model==='mock-text');
@@ -508,6 +531,7 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
     </section>
     <section id="connection-guide" className="panel connection-guide">
       <h2 ref={guideTitle} tabIndex={-1}>首次调用示例</h2>
+      <a href={helpSelection?helpPath(helpSelection):'/help'}>查看接入帮助与查账说明</a>
       {targetRate && <p>当前选择 <strong>{targetRate.model}</strong> · {targetRate.groupName}。<a href="/pricing">更换模型或分组</a></p>}
       {!keys.data || !catalog.data ? <p>{keys.error || catalog.error ? '无法读取分组或密钥，请刷新列表。' : '正在读取分组与密钥…'}</p> :
         selection && !targetRate ? <p className="list-empty">所选模型与分组当前不可用，请<a href="/pricing">返回模型目录</a>重新选择。</p> :

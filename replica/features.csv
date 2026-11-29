@@ -32,6 +32,6 @@ RPM TPM 与平均响应指标,仪表盘,should,yes,no,S01 已见有数据
 更新用户名和头像,账户,should,yes,no,S11 已见更新和头像操作 未修改
 管理邮箱及关联身份入口,账户,should,yes,no,S11 已见邮箱管理 LinuxDo OIDC 微信
 修改密码和访问双因素认证区域,账户,should,yes,no,S11 已见页面 未修改账户安全设置
-从侧栏打开详细教程,帮助,could,yes,no,S13 已确认外部飞书链接 复刻接入自有文档
-站内快速教程入口,帮助,should,yes,no,S04 已见入口 教程内容未展开
+从侧栏打开详细教程,帮助,could,yes,yes,S13 11.4 侧栏进入站内接入帮助 支持按当前模型和分组展示示例 查账及错误处理 已通过隔离验收 待发布
+站内快速教程入口,帮助,should,yes,yes,S04 11.4 密钥页可带入模型与分组进入指引 cURL 与 Python 按能力提供 JSON 或 SSE 并保留 PowerShell 已通过隔离验收 待发布
 全局公告 语言和主题入口,通用,could,yes,no,S01 已见控件 内容和切换行为未验证

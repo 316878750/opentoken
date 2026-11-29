@@ -1,5 +1,3 @@
-import { catalogPrice } from './catalog-display';
-
 type BaseRate = {
   model:string; maxContextTokens:number; maxOutputTokens:number; streaming:boolean;
   inputMicros:string; cacheMicros:string; outputMicros:string; upstream:string;
@@ -7,9 +5,7 @@ type BaseRate = {
 
 function standardPrice(values:string[]) {
   const sorted=values.map(BigInt).sort((a,b)=>a<b?-1:a>b?1:0);
-  const low=catalogPrice(sorted[0].toString(),10000);
-  const high=catalogPrice(sorted[sorted.length-1].toString(),10000);
-  return low===high?low:low+' – '+high;
+  return {low:String(sorted[0]),high:String(sorted[sorted.length-1])};
 }
 
 export function marketCatalog(rates:BaseRate[]) {
@@ -29,3 +25,30 @@ export function marketCatalog(rates:BaseRate[]) {
 }
 
 export type MarketModel = ReturnType<typeof marketCatalog>[number];
+
+export const priceLabels={input:'输入',cached:'缓存读取',output:'输出'} as const;
+export type PriceField=keyof typeof priceLabels;
+export const priceFields:PriceField[]=['input','cached','output'];
+
+// Null is an unrestricted field, undefined is an invalid monetary input.
+export function maxPriceMicros(text:string):bigint|null|undefined {
+  const value=text.trim();
+  if(!value)return null;
+  if(!/^(?:\d+(?:\.\d{0,6})?|\.\d{1,6})$/.test(value))return undefined;
+  const [whole,fraction='']=value.split('.');
+  return BigInt((whole||'0')+fraction.padEnd(6,'0'));
+}
+
+export function pricedModels(models:MarketModel[],limits:Record<PriceField,string>,sortField:PriceField|'',descending:boolean) {
+  const caps=priceFields.map(field=>maxPriceMicros(limits[field]));
+  const filtered=models.filter(model=>priceFields.every((field,i)=>{
+    const cap=caps[i];
+    return cap===null || (cap!==undefined && BigInt(model[field].high)<=cap);
+  }));
+  if(sortField)filtered.sort((a,b)=>{
+    const left=BigInt(a[sortField].high),right=BigInt(b[sortField].high);
+    if(left===right)return a.model.localeCompare(b.model);
+    return (left<right?-1:1)*(descending?-1:1);
+  });
+  return filtered;
+}

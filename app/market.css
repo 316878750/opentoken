@@ -24,3 +24,15 @@
 .market-card dd { margin:0; font-variant-numeric:tabular-nums; font-weight:600; }
 .market-link { padding-top:1rem; }
 .market a:hover { text-decoration:underline; }
+.market-price-tools,.market-comparison { min-width:0; margin:1rem 0; padding:1rem 1.25rem; border:1px solid #cdd9d1; border-radius:1rem; background:white; }
+.market-price-tools legend { padding:0 .4rem; font-weight:650; }
+.market-price-tools p,.market-comparison small { color:#48665e; font-size:.875rem; }
+.market-price-tools > div { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr)); gap:.25rem 1rem; }
+.market-comparison h2 { display:flex; gap:1rem; align-items:baseline; }
+.market-picks { display:flex; flex-wrap:wrap; gap:.5rem; margin:.75rem 0; }
+.market-picks button,.compare-scroll th { overflow-wrap:anywhere; }
+.compare-scroll { max-width:100%; overflow-x:auto; }
+.compare-scroll :is(th,td) { min-width:8rem; vertical-align:top; font-variant-numeric:tabular-nums; }
+.compare-scroll th:first-child { position:sticky; left:0; min-width:6rem; background:#f5f7f3; }
+.market-compare-button { margin-top:.75rem; }
+.market-compare-button[aria-pressed=true] { background:#e4f2e9; color:#154e43; }

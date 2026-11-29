@@ -240,6 +240,31 @@ async function request(path, { method = 'GET', body, token, retry, session = tru
 
 const loginPayload = (email,password='fixture-test-password') => ({method:'POST',body:{email,password}});
 
+if (process.env.OPENTOKEN_PLAYWRIGHT_MODULE) {
+  const emails=['rehearsal-desktop@example.test','rehearsal-mobile@example.test'];
+  for (const email of emails) identities.set(email,crypto.randomUUID());
+  test('stage 12 browser release rehearsal',async t=>{
+    const {runRehearsal}=await import('./stage12-browser.mjs');
+    const {chromium}=await import(process.env.OPENTOKEN_PLAYWRIGHT_MODULE);
+    await withDatabaseOwner(async()=>{
+      for (const email of emails) await seed(admin,email,resolveLiveUpstreams(upstreamEnv));
+      await database.query(`INSERT INTO gateway.model_rates
+        (group_id,model_id,input_micros_per_mtok,cached_input_micros_per_mtok,output_micros_per_mtok,multiplier_bps)
+        SELECT g.id,m.id,r.input_micros_per_mtok,r.cached_input_micros_per_mtok,r.output_micros_per_mtok,5000
+        FROM gateway.models m JOIN gateway.model_rates r ON r.model_id=m.id
+        JOIN gateway.pricing_groups p ON p.id=r.group_id CROSS JOIN gateway.pricing_groups g
+        WHERE m.code='mock-text' AND p.code='pilot' AND g.code='value' AND r.closed_at IS NULL`);
+    });
+    try {
+      await runRehearsal(t,{base,chromium,emails,password:loginPayload(emails[0]).body.password});
+    } finally {
+      await withDatabaseOwner(()=>database.query(`UPDATE gateway.model_rates SET closed_at=now()
+        WHERE model_id=(SELECT id FROM gateway.models WHERE code='mock-text')
+        AND group_id=(SELECT id FROM gateway.pricing_groups WHERE code='value') AND closed_at IS NULL`));
+    }
+  });
+}
+
 test('key expiry and trusted IPv4/IPv6 ranges deny before reservation and preserve one-time display',async()=>{
   const email='key-access@example.test';
   await withDatabaseOwner(()=>seed(admin,email,resolveLiveUpstreams(upstreamEnv)));

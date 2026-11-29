@@ -236,7 +236,7 @@ export function Dashboard({tz}:{tz:string}) {
       <a className="action" href="/redeem">兑换额度</a>
       <button type="button" onClick={refresh}>刷新余额和汇总</button></div>
     <ErrorNote error={error} />
-    {data ? <><section className="panel" aria-labelledby="wallet-title"><h2 id="wallet-title">余额</h2>
+    {data ? <><section className="panel wallet-summary" aria-labelledby="wallet-title"><h2 id="wallet-title">余额</h2>
       <dl className="metrics">
         <div><dt>可用余额</dt><dd data-testid="available">{money(data.availableMicros)}</dd></div>
         <div><dt>账面余额</dt><dd data-testid="balance">{money(data.balanceMicros)}</dd></div>

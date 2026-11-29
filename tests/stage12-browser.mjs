@@ -36,6 +36,19 @@ async function selectAndCreate(page,base,edge,email,password) {
   const html=await response.text();
   for (const privateField of ['用量分组','multiplierBps','groupId']) assert.ok(!html.includes(privateField));
   assert.equal((await page.request.get(base+'/api/catalog')).status(),401);
+  const filterToggle=page.locator('summary').filter({hasText:'筛选模型'});
+  const streaming=page.getByRole('checkbox',{name:'支持流式'});
+  const mobile=page.viewportSize().width===390;
+  await streaming.waitFor({state:mobile?'hidden':'visible'});
+  if (mobile) await filterToggle.click();
+  await streaming.check();
+  assert.match(await filterToggle.innerText(),/已选 1 项/);
+  await filterToggle.click();
+  await streaming.waitFor({state:'hidden'});
+  assert.equal(await page.getByRole('heading',{name:'value-chat',exact:true}).count(),0);
+  await page.getByLabel('搜索模型').fill('no-such-model');
+  await page.getByRole('button',{name:'清除筛选'}).click();
+  await page.getByRole('heading',{name:'value-chat',exact:true}).waitFor();
   for (const id of ['mock-text','value-chat']) {
     const card=page.getByRole('article').filter({has:page.getByRole('heading',{name:id,exact:true})});
     await card.getByRole('button',{name:'加入对比'}).click();

@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import * as z from 'zod';
-import { channelFetchOptions } from './channel-transport.mjs';
+import { registeredFetch,httpHint,networkHint } from './channel-transport.mjs';
 import { resolveLiveUpstream } from './upstream-config.mjs';
 
 export { upstreamModel } from './upstream-config.mjs';
@@ -23,14 +23,16 @@ type Completion = {
 };
 
 export class UpstreamError extends Error {
+  readonly hint:string;
   readonly disposition: 'release' | 'review';
   readonly requestId: string | null;
   readonly category: 'auth_failed' | 'model_unavailable' | 'timeout' | 'upstream_unavailable' | 'unverified';
-  constructor(disposition: 'release' | 'review', requestId: string | null, category: UpstreamError['category'] = 'unverified') {
+  constructor(disposition: 'release' | 'review', requestId: string | null, category: UpstreamError['category'] = 'unverified', hint = '') {
     super(disposition === 'release' ? '上游拒绝了请求，未扣费。' : '上游结果未确认，费用待核对。');
     this.disposition = disposition;
     this.requestId = requestId;
     this.category = category;
+    this.hint = hint;
   }
 }
 
@@ -60,26 +62,26 @@ function timedOut(error:unknown) {
   return error instanceof Error && (error.name==='TimeoutError' || error.name==='AbortError');
 }
 
-async function fetchCompletion(input:CompletionInput,upstream:LiveUpstream,stream:boolean,fetcher:typeof fetch) {
+async function fetchCompletion(input:CompletionInput,upstream:LiveUpstream,stream:boolean,fetcher?:typeof fetch) {
   let response: Response;
   try {
-    response = await fetcher(upstream.endpoint,{
-      ...channelFetchOptions(upstream.registeredInConsole),
-      method:'POST',headers:{Authorization:'Bearer '+upstream.apiKey,'Content-Type':'application/json'},
-      body:JSON.stringify({model:upstream.model,messages:input.messages,[upstream.tokenField]:input.max_completion_tokens,
+    const request=fetcher??(upstream.registeredInConsole?registeredFetch:fetch);
+    response = await request(upstream.endpoint,{
+      method:'POST',headers:{...upstream.headers,...(upstream.organization?{'OpenAI-Organization':upstream.organization}:{}),Authorization:'Bearer '+upstream.apiKey,'Content-Type':'application/json'},
+      body:JSON.stringify({...upstream.parameters,model:upstream.model,messages:input.messages,[upstream.tokenField]:input.max_completion_tokens,
         stream,...(stream ? {stream_options:{include_usage:true}} : {}),
         ...(upstream.mode==='official' ? {reasoning_effort:'none',service_tier:'default',store:false} : {})}),
       redirect:'error',signal:AbortSignal.timeout(25000),
     });
   } catch (error) {
-    throw new UpstreamError('review',null,timedOut(error) ? 'timeout' : 'upstream_unavailable');
+    throw new UpstreamError('review',null,timedOut(error) ? 'timeout' : 'upstream_unavailable',networkHint(error));
   }
   const headerId = providerId(response.headers.get('x-request-id'),upstream.apiKey);
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     const confirmedRejection = upstream.mode==='official' && [400,401,403,404,422,429].includes(response.status);
     const category = [401,403].includes(response.status) ? 'auth_failed' : response.status===404 ? 'model_unavailable' : 'upstream_unavailable';
-    throw new UpstreamError(confirmedRejection ? 'release' : 'review',headerId,category);
+    throw new UpstreamError(confirmedRejection ? 'release' : 'review',headerId,category,httpHint(response.status));
   }
   return {response,headerId};
 }
@@ -97,7 +99,7 @@ function billedTokens(usage:z.infer<typeof usageSchema>,input:CompletionInput,up
 }
 
 export async function openAiCompletion(
-  input: CompletionInput, upstream: LiveUpstream, fetcher: typeof fetch = fetch,
+  input: CompletionInput, upstream: LiveUpstream, fetcher?: typeof fetch,
 ): Promise<Completion> {
   const {response,headerId} = await fetchCompletion(input,upstream,false,fetcher);
   const payload:unknown = await response.json().catch(error=>{
@@ -105,9 +107,9 @@ export async function openAiCompletion(
     return null;
   });
   const parsed = responseSchema.safeParse(payload);
-  if (!parsed.success) throw new UpstreamError('review',headerId);
+  if (!parsed.success) throw new UpstreamError('review',headerId,'unverified',payload?'请核对 Chat Completions 响应格式和用量字段。':'响应不是有效 JSON，请核对 API 地址和 /v1 路径。');
   const requestId = headerId ?? providerId(parsed.data.id,upstream.apiKey);
-  if (parsed.data.model!==upstream.responseModel) throw new UpstreamError('review',requestId);
+  if (parsed.data.model!==upstream.responseModel) throw new UpstreamError('review',requestId,'unverified','返回模型与配置不一致，请核对高级设置中的返回模型 ID。');
   const billed = billedTokens(parsed.data.usage,input,upstream,requestId);
   const hideKey = (value: string|null|undefined) => value?.replaceAll(upstream.apiKey,'[redacted]') ?? value;
   const choices = parsed.data.choices.map(choice=>({...choice,finish_reason:hideKey(choice.finish_reason)!,message:{...choice.message,
@@ -185,7 +187,7 @@ function redactDeltas(secret:string,emit:(text:string)=>void) {
 }
 
 export async function openAiStream(
-  input:CompletionInput,upstream:LiveUpstream,emit:(delta:TextDelta)=>void,fetcher:typeof fetch=fetch,
+  input:CompletionInput,upstream:LiveUpstream,emit:(delta:TextDelta)=>void,fetcher?:typeof fetch,
 ):Promise<Completion> {
   const {response,headerId} = await fetchCompletion(input,upstream,true,fetcher);
   if (!response.body || !/^text\/event-stream(?:;|$)/i.test(response.headers.get('content-type') ?? '')) {

@@ -240,7 +240,7 @@ export async function handle(req: NextRequest) {
     }
     if (route === 'GET /api/admin/channels') return json(await listChannels(user));
     if (route === 'POST /api/admin/channels/credentials') return json(await registerCredential(user,parse(credentialInput,await body(req)),hasRecentAdminAuth(req,token)),201);
-    if (route === 'POST /api/admin/channels/discover') return json(await discoverModels(user,parse(discoveryInput,await body(req)).credentialRef));
+    if (route === 'POST /api/admin/channels/discover') return json(await discoverModels(user,parse(discoveryInput,await body(req))));
     if (route === 'POST /api/admin/channels') {
       const saved = await saveChannel(user,parse(channelDraftInput,await body(req)));
       return json(saved,201,saved.requestId);

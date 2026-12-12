@@ -160,3 +160,16 @@ test('compatible responses need evidence for different cache prices and cannot a
   }));
   assert.equal(result.tokens.cached,0);
 });
+
+test('channel probes show safe diagnostic hints without reflecting provider messages or changing settlement',async()=>{
+  for(const status of [400,401,403,404,429,500]){
+    await assert.rejects(openAiCompletion(request,{...official,mode:'compatible',organization:'org-fixture',
+      headers:{'OpenAI-Project':'proj_demo'},parameters:{temperature:0.25}},async(_,init)=>{
+        const headers=new Headers(init.headers);
+        assert.equal(headers.get('openai-organization'),'org-fixture');
+        assert.equal(headers.get('openai-project'),'proj_demo');
+        assert.equal(JSON.parse(init.body).temperature,0.25);
+        return reply(status,{error:'secret-provider-error'});
+    }),e=>e instanceof UpstreamError && e.disposition==='review' && e.hint.includes('HTTP '+status) && !e.hint.includes('secret'));
+  }
+});

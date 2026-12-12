@@ -27,8 +27,8 @@ export function ChannelList({data,refresh,open,edit,busy}:{
     if(filters.status && filters.status!==state(c))return false;
     const version=current(c);
     if(filters.type && filters.type!==version?.type)return false;
-    return [c.active,c.draft].some(v=>v && [c.id,v.name,v.endpoint,v.credentialRef].join(' ').toLowerCase().includes(filters.text.toLowerCase().trim()) &&
-      ((!filters.group && !filters.model.trim()) || v.bindings.some(b=>(!filters.group || b.group===filters.group) &&
+    return [c.active,c.draft].some(v=>v && [c.id,v.name,v.tag,v.endpoint,v.credentialRef].join(' ').toLowerCase().includes(filters.text.toLowerCase().trim()) &&
+      ((!filters.group && !filters.model.trim()) || ((!filters.group || v.selection?.groups.includes(filters.group)) && [v.testModel?.upstreamModel,...(v.selection?.models??[])].some(id=>id?.toLowerCase().includes(filters.model.trim().toLowerCase()))) || v.bindings.some(b=>(!filters.group || b.group===filters.group) &&
         [b.model,b.upstreamModel].join(' ').toLowerCase().includes(filters.model.trim().toLowerCase()))));
   });
   if(sort)rows.sort((a,b)=>a.id.localeCompare(b.id));
@@ -66,7 +66,7 @@ export function ChannelList({data,refresh,open,edit,busy}:{
         const result=version.probes.find(p=>p.binding===0)??version.probes[0];
         const cells={
           ID:<code title={c.id}>{c.id.slice(0,8)}</code>,
-          名称:<><strong>{version.name}</strong>{draft && <div className="muted">另有草稿 · {c.draft?.name}</div>}</>,
+          名称:<><strong>{version.name}</strong>{version.tag && <span className="tag">{version.tag}</span>}{draft && <div className="muted">另有草稿 · {c.draft?.name}</div>}</>,
           分组:[...new Set(version.bindings.map(b=>b.group))].map(g=><button className="tag" key={g} onClick={()=>filter({group:g})}>{g}</button>),
           类型:<span className="tag off">{version.type==='official'?'官方 OpenAI':'OpenAI 兼容'}</span>,
           状态:<span className={'tag '+(c.enabled?'ok':'off')}>{state(c)}</span>,

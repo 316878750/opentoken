@@ -22,23 +22,33 @@ export async function verifyChannelForm(base,chromium,width) {
     const form=page.locator('form').filter({has:page.getByRole('heading',{name:'核心配置'})});
     const name='Browser channel '+width;
     await checkLayout('add channel');
+    const batch=drawer.getByLabel('批量创建');
+    assert.equal(await batch.evaluate(box=>box.offsetWidth>=16),true);
+    await batch.check();
+    await drawer.getByLabel('批量密钥').waitFor();
+    await batch.uncheck();
     await form.getByLabel('名称',{exact:true}).fill(name);
     await form.getByLabel('供应商 API 地址').fill('https://managed-provider.example/v1');
     await form.getByLabel('供应商 Key').fill('test-provider-blue');
-    await form.getByRole('button',{name:'登记并获取模型列表'}).click();
+    await form.getByLabel('组织').fill('org-fixture');
+    await button('获取模型列表',form).click();
     await form.getByLabel('供应商 Key').waitFor({state:'detached'});
     assert.ok((await form.getByLabel('已登记密钥').inputValue()).startsWith('db-'));
-    await form.getByLabel('上游模型列表').selectOption('vendor/managed');
+    await form.getByText(/已获取 1 个上游模型/).waitFor();
     if(mobile){
-      await button('填入上游同名模型',form).click();
-      assert.equal(await form.getByLabel('对外模型与分组').inputValue(),'managed-chat:pilot');
+      await button('填入相关模型',form).click();
     }else{
-      await button('添加绑定',form).click();
-      await form.getByLabel('对外模型与分组').selectOption('managed-chat:pilot');
+      await form.getByRole('combobox',{name:'模型',exact:true}).click();
+      await form.getByRole('option',{name:'managed-chat',exact:true}).click();
     }
-    assert.equal(await form.getByLabel('供应商模型 ID').inputValue(),'vendor/managed');
+    await form.getByText('查看实际绑定').click();
+    await form.getByText('managed-chat · pilot → vendor/managed').waitFor();
+    await form.getByRole('button',{name:/高级设置/}).click();
+    await checkLayout('advanced settings');
+    await form.getByLabel('渠道标签').fill('ui');
+    await form.getByRole('button',{name:/高级设置/}).click();
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'channel editor overflow');
-    await form.getByRole('button',{name:'保存草稿'}).click();
+    await form.getByRole('button',{name:'提交'}).click();
     const detail=page.getByRole('heading',{name,exact:true}).locator('..');
     await detail.getByRole('button',{name:'测试绑定',exact:true}).click();
     await page.getByRole('button',{name:'确认测试',exact:true}).click();
@@ -62,13 +72,13 @@ export async function verifyChannelForm(base,chromium,width) {
     await button('复制',row).click();
     assert.equal(await drawer.getByLabel('名称',{exact:true}).inputValue(),name+' 副本');
     assert.equal(await drawer.getByLabel('供应商 Key').count(),0);
-    await button('移除绑定',drawer).click();
-    await drawer.getByLabel('筛选可绑定项').fill('managed-chat');
-    await button('填入所选范围',drawer).click();
-    assert.equal(await drawer.getByLabel('供应商模型 ID').first().inputValue(),'vendor/managed');
-    await drawer.getByLabel('筛选可绑定项').fill('value-chat');
-    await button('填入所选范围',drawer).click();
-    await button('手动编辑映射',drawer).click();
+    await button('移除模型 managed-chat',drawer).click();
+    await drawer.getByLabel('自定义模型名称').fill('managed-chat,value-chat');
+    await button('填入',drawer).click();
+    await drawer.getByRole('combobox',{name:'分组',exact:true}).click();
+    await drawer.getByRole('option',{name:'value',exact:true}).click();
+    await drawer.getByRole('combobox',{name:'模型',exact:true}).focus();
+    await button('手动编辑',drawer).click();
     const json=page.getByLabel('模型重定向 JSON');
     await json.fill('{"unknown":"invalid"}');
     await button('应用到草稿').click();
@@ -77,7 +87,7 @@ export async function verifyChannelForm(base,chromium,width) {
     await button('应用到草稿').click();
     await json.waitFor({state:'detached'});
     assert.equal(await drawer.getByLabel('供应商模型 ID').last().inputValue(),'vendor/managed');
-    await button('保存草稿',drawer).click();
+    await button('提交',drawer).click();
     await button('批量测试',drawer).click();
     await page.getByText(/最多发送 2 笔/).waitFor();
     await button('开始批量测试').click();
@@ -116,10 +126,13 @@ export async function verifyChannelForm(base,chromium,width) {
       await drawer.getByLabel('名称',{exact:true}).fill('Direct registration test');
       await drawer.getByLabel('供应商 API 地址').fill('https://managed-provider.example/v1');
       await drawer.getByLabel('供应商 Key').fill('test-provider-blue');
-      await drawer.getByLabel(/默认测试模型/).fill('vendor/managed');
-      await button('登记并保存草稿',drawer).click();
+      await drawer.getByLabel(/默认测试模型/).fill('vendor/missing');
+      await button('提交',drawer).click();
       await drawer.getByRole('heading',{name:'Direct registration test'}).waitFor();
       await drawer.getByText(/请在编辑草稿中添加/).waitFor();
+      await button('测试默认模型 · vendor/missing',drawer).click();
+      await button('确认测试').click();
+      await drawer.getByText(/HTTP 404/).waitFor();
       assert.ok(!(await page.content()).includes('test-provider-blue'));
       await page.keyboard.press('Escape');await drawer.waitFor({state:'detached'});
     }

@@ -15,7 +15,7 @@ type Rate = {
   max_context_tokens: number; max_output_tokens: number; input_rate: string; cache_rate: string;
   output_rate: string; multiplier: number; group_name: string; in_sync:boolean;
   route_mode:'official'|'compatible'|null; streaming:boolean; channel_version_id:string|null; credential_ref:string|null;
-  response_model:string|null; token_field:LiveUpstream['tokenField']|null;
+  parameters?:Record<string,number>;headers?:Record<string,string>;organization:string|null; response_model:string|null; token_field:LiveUpstream['tokenField']|null;
 };
 
 const inSync = `(managed.version_id IS NOT NULL OR route.mode IS DISTINCT FROM 'compatible' OR (
@@ -28,11 +28,13 @@ const rateQuery = `SELECT r.id AS rate_id, m.id AS model_id, g.id AS group_id, m
   m.max_context_tokens, m.max_output_tokens, g.name AS group_name, ${inSync} AS in_sync,
   coalesce(managed.adapter,route.mode) AS route_mode,
   coalesce(managed.streaming AND ($1::jsonb->>'managedStreaming')='true',route.streaming,false) AS streaming,
-  managed.version_id AS channel_version_id,managed.credential_ref,managed.response_model,managed.token_field,
+  channel_version.config->'parameters' AS parameters,channel_version.config->'headers' AS headers,
+  channel_version.config->>'organization' AS organization,managed.version_id AS channel_version_id,managed.credential_ref,managed.response_model,managed.token_field,
   r.input_micros_per_mtok::text AS input_rate, r.cached_input_micros_per_mtok::text AS cache_rate,
   r.output_micros_per_mtok::text AS output_rate, r.multiplier_bps AS multiplier
   FROM gateway.model_rates r JOIN gateway.models m ON m.id=r.model_id JOIN gateway.pricing_groups g ON g.id=r.group_id
   LEFT JOIN gateway.channel_runtime_routes managed ON managed.model_id=m.id AND managed.group_id=g.id
+  LEFT JOIN gateway.channel_versions channel_version ON channel_version.id=managed.version_id
   LEFT JOIN jsonb_to_recordset($1::jsonb->'legacy') AS route(alias text, model text, group_code text, mode text,
     max_context integer, max_output integer, input_rate bigint, cache_rate bigint, output_rate bigint, multiplier integer,streaming boolean)
     ON route.alias=m.code AND route.model=m.upstream_model AND route.group_code=g.code
@@ -58,7 +60,7 @@ function routeParameters(credentials:Pick<ChannelCredential,'ref'|'fingerprint'>
 function managedUpstream(rate:Rate,credentials:ChannelCredential[]):LiveUpstream {
   const credential = credentials.find(entry=>entry.ref===rate.credential_ref);
   if (!credential || !rate.response_model || !rate.token_field) throw new Error('Invalid managed route');
-  return {mode:credential.type,alias:rate.model,model:rate.upstream_model,responseModel:rate.response_model,
+  return {mode:credential.type,parameters:rate.parameters,headers:rate.headers,organization:rate.organization??undefined,alias:rate.model,model:rate.upstream_model,responseModel:rate.response_model,
     registeredInConsole:credential.registeredInConsole,endpoint:credential.endpoint,apiKey:credential.apiKey,tokenField:rate.token_field,maxContextTokens:rate.max_context_tokens,
     maxOutputTokens:rate.max_output_tokens,streaming:rate.streaming,inputMicros:rate.input_rate,
     cacheMicros:rate.cache_rate,outputMicros:rate.output_rate,groups:[]};

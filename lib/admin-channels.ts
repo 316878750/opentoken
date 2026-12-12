@@ -3,7 +3,7 @@ import type { PoolClient } from 'pg';
 import * as z from 'zod';
 import { adminRole } from './admin';
 import { channelCredentials, channelRoutingLock, completionEndpoint, environmentCredentials, sealCredential, type ChannelCredential } from './channel-credentials';
-import { channelFetchOptions } from './channel-transport.mjs';
+import { registeredFetch,httpHint,networkHint } from './channel-transport.mjs';
 import { digest,store, transaction } from './data';
 import { Fault } from './gateway';
 import { openAiCompletion, openAiStream, UpstreamError, mockModel } from './upstream';
@@ -11,6 +11,7 @@ import { resolveLiveUpstreams, type LiveUpstream } from './upstream-config.mjs';
 
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 const upstreamId = z.string().regex(/^[A-Za-z0-9][\w./:@-]{0,127}$/);
+const organization=z.string().trim().regex(/^org-[A-Za-z0-9_-]{1,100}$/).optional();
 const probeModel = z.strictObject({upstreamModel:upstreamId,responseModel:upstreamId.optional(),streaming:z.boolean(),
   tokenField:z.enum(['max_tokens','max_completion_tokens'])});
 const binding = probeModel.extend({model:slug,group:slug});
@@ -20,11 +21,18 @@ const policy = z.strictObject({priority:z.int().min(0).max(1000),weight:z.int().
   autoPublishGroup:slug.optional(),discoveryIntervalMinutes:z.int().min(5).max(1440).optional()});
 export const channelDraftInput = z.strictObject({name:z.string().trim().min(1).max(80),
   credentialRef:z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),bindings:z.array(binding).max(20),testModel:probeModel.optional(),
+  parameters:z.strictObject({temperature:z.number().min(0).max(2).optional(),top_p:z.number().min(0).max(1).optional(),
+    presence_penalty:z.number().min(-2).max(2).optional(),frequency_penalty:z.number().min(-2).max(2).optional(),seed:z.int().optional()}).optional(),
+  headers:z.strictObject({'OpenAI-Project':z.string().regex(/^proj_[A-Za-z0-9_-]{1,100}$/).optional(),
+    'X-Title':z.string().regex(/^[A-Za-z0-9 ._-]{1,80}$/).optional()}).optional(),
+  organization,autoDisable:z.boolean().optional(),tag:z.string().trim().max(48).optional(),
+  selection:z.strictObject({defaultModel:upstreamId.optional(),models:z.array(upstreamId).max(100),groups:z.array(slug).max(20),
+    redirects:z.record(z.string().regex(/^[A-Za-z0-9][\w./:@-]{0,192}$/),upstreamId).refine(m=>Object.keys(m).length<=100)}).optional(),
   policy,notes:z.string().trim().max(300).optional()});
 export const channelProbeInput = z.strictObject({versionId:z.uuid(),binding:z.int().min(-1).max(19)});
 export const credentialInput = z.strictObject({operationId:z.uuid(),type:z.enum(['official','compatible']),
   baseUrl:z.string().trim().max(500),apiKey:z.string().trim().min(1).max(4096).regex(/^[\x21-\x7e]+$/)});
-export const discoveryInput=z.strictObject({credentialRef:z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/)});
+export const discoveryInput=z.strictObject({organization,credentialRef:z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/)});
 const reasonSchema = z.string().trim().min(3).max(160);
 export const channelPublishInput = z.strictObject({versionId:z.uuid(),reason:reasonSchema});
 export const channelDisableInput = z.strictObject({reason:reasonSchema});
@@ -144,7 +152,10 @@ export async function registerCredential(user:string,input:z.infer<typeof creden
     let endpoint:string;
     try {
       if(input.type==='official' && input.baseUrl)throw new Error();
-      endpoint=input.type==='official'?'https://api.openai.com/v1/chat/completions':completionEndpoint(input.baseUrl);
+      const base=input.type==='compatible'?new URL(input.baseUrl):null;
+      if(base && /^\/*$/.test(base.pathname))base.pathname='/v1';
+      if(base && /\/(models|responses)\/*$/i.test(base.pathname))throw Error();
+      endpoint=input.type==='official'?'https://api.openai.com/v1/chat/completions':completionEndpoint(base!.href);
     }catch{throw new Fault(400,'channel_endpoint_invalid','请填写供应商的公网 HTTPS API 地址，保留 /v1 等路径，不含端口、账号或查询参数。');}
     if(endpoint.includes(input.apiKey))throw new Fault(400,'channel_endpoint_invalid','API 地址中不能包含供应商密钥。');
     const ref='db-'+input.operationId;
@@ -162,7 +173,7 @@ export async function registerCredential(user:string,input:z.infer<typeof creden
   });
 }
 
-export async function discoverModels(user:string,ref:string) {
+export async function discoverModels(user:string,{credentialRef:ref,organization}:z.infer<typeof discoveryInput>) {
   const credential=await transaction(async tx=>{
     await requireAdmin(tx,user);
     const sandbox=await tx.query('SELECT 1 FROM gateway.stripe_sandbox WHERE enabled');
@@ -174,9 +185,10 @@ export async function discoverModels(user:string,ref:string) {
   const key=credential.apiKey;
   try{
     const url=new URL(credential.endpoint.replace(/\/chat\/completions$/,'/models'));
-    const r=await fetch(url,{...channelFetchOptions(credential.registeredInConsole),headers:{Authorization:'Bearer '+key},
+    const request=credential.registeredInConsole?registeredFetch:fetch;
+    const r=await request(url,{headers:{Authorization:'Bearer '+key,...(organization?{'OpenAI-Organization':organization}:{})},
       redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10000)});
-    if(!r.ok || !r.body){await r.body?.cancel();throw new Error();}
+    if(!r.ok || !r.body){await r.body?.cancel();throw new Fault(502,'channel_discovery_failed',httpHint(r.status));}
     const reader=r.body.getReader(), chunks:Uint8Array[]=[];
     let size=0;
     for(;;){
@@ -189,7 +201,11 @@ export async function discoverModels(user:string,ref:string) {
     if(!Array.isArray(rows))throw new Error();
     const ids=rows.map(row=>row?.id).filter((id):id is string=>typeof id==='string' && upstreamId.safeParse(id).success && !id.includes(key));
     return {models:[...new Set(ids)].sort()};
-  }catch{throw new Fault(502,'channel_discovery_failed','无法读取供应商模型列表，请核对地址、密钥和模型目录权限，也可手动填写模型 ID。');}
+  }catch(e){
+    if(e instanceof Fault)throw e;
+    throw new Fault(502,'channel_discovery_failed',e instanceof SyntaxError?'目录返回的不是 JSON，请核对 /v1/models 路径。':
+      e instanceof TypeError || (e instanceof Error && e.name==='TimeoutError')?networkHint(e):'模型目录格式不符或超过 1 MB，可手动填写模型 ID。');
+  }
 }
 
 export async function listChannels(userId:string) {
@@ -240,7 +256,7 @@ export async function listChannels(userId:string) {
 
 export async function probeChannel(userId:string,channelId:string,{versionId,binding:index}:z.infer<typeof channelProbeInput>) {
   const probeId = randomUUID();
-  const {candidate,credential,price} = await transaction(async tx=>{
+  const {candidate,credential,price,organization,autoDisable,parameters,headers} = await transaction(async tx=>{
     await requireAdmin(tx,userId);
     await tx.query('SELECT pg_advisory_xact_lock_shared(961020032)');
     const sandbox = await tx.query('SELECT 1 FROM gateway.stripe_sandbox WHERE enabled');
@@ -259,35 +275,48 @@ export async function probeChannel(userId:string,channelId:string,{versionId,bin
       VALUES ($1,$2,$3,$4,'pending') ON CONFLICT DO NOTHING`,[probeId,versionId,index,price?.rate_id??null]);
     if (!rowCount) throw new Fault(409,'channel_probe_pending','该模型已有未完成的测试。');
     await audit(tx,userId,probeId,'probe_started','test_started',{channelId,versionId,probeId,binding:index});
-    return {candidate,credential,price};
+    return {candidate,credential,price,parameters:version.config.parameters,headers:version.config.headers,organization:version.config.organization,autoDisable:version.config.autoDisable};
   });
 
   const maxTokens = Math.min(price?.max_output_tokens??8,8);
-  const upstream:LiveUpstream = {mode:credential.type,endpoint:credential.endpoint,apiKey:credential.apiKey,
+  const upstream:LiveUpstream = {mode:credential.type,organization,parameters,headers:headers as Record<string,string>|undefined,endpoint:credential.endpoint,apiKey:credential.apiKey,
     registeredInConsole:credential.registeredInConsole,
     model:candidate.upstreamModel,responseModel:candidate.responseModel??candidate.upstreamModel,tokenField:candidate.tokenField,
     streaming:candidate.streaming,alias:candidate.upstreamModel,groups:[],maxContextTokens:128,maxOutputTokens:maxTokens,
     inputMicros:price?.input_rate??'0',cacheMicros:price?.cache_rate??'0',outputMicros:price?.output_rate??'0'};
   const input = {model:candidate.upstreamModel,messages:[{role:'user',content:'Reply OK.'}],max_completion_tokens:maxTokens};
   const started = Date.now();
-  let status = 'passed';
+  let status = 'passed',hint='',stage='非流式';
   let cacheVerified = false;
   try {
     const completion = await openAiCompletion(input,upstream);
+    if(candidate.streaming)stage='流式';
     const streamed = candidate.streaming ? await openAiStream(input,upstream,()=>{}) : null;
     cacheVerified = completion.cacheReported && (!streamed || streamed.cacheReported);
   } catch (error) {
+    hint=stage+' · '+(error instanceof UpstreamError && error.hint || '请检查模型响应格式、Token 统计和输出上限。');
     status = error instanceof UpstreamError ? error.category : 'unverified';
   }
   const elapsedMs = Date.now()-started;
+  let disabled=false;
   const requestId = randomUUID();
   await transaction(async tx=>{
     const updated = await tx.query(`UPDATE gateway.channel_probes SET status=$2,elapsed_ms=$3,finished_at=clock_timestamp(),cache_usage_verified=$4
       WHERE id=$1 AND status='pending'`,[probeId,status,elapsedMs,cacheVerified]);
     if (!updated.rowCount) throw new Fault(409,'channel_probe_finished','测试结果已失效，请查询最新状态。');
+    if(autoDisable && index>=0 && status==='auth_failed'){
+      await tx.query('SELECT pg_advisory_xact_lock($1)',[channelRoutingLock]);
+      const active=await getChannel(tx,channelId);
+      if(active.enabled && active.active_version_id===versionId){
+        await requireAdmin(tx,userId);
+        await tx.query('UPDATE gateway.channels SET enabled=false WHERE id=$1',[channelId]);
+        await audit(tx,userId,randomUUID(),'disable','probe_auth_failed',{channelId,versionId,probeId,before:true,after:false});
+        disabled=true;
+      }
+    }
     await audit(tx,userId,requestId,'probe_finished',status,{channelId,versionId,probeId,binding:index,elapsedMs},status==='passed'?'success':'denied');
   });
-  return {probeId,status,elapsedMs,requestId};
+  return {probeId,status,elapsedMs,requestId,disabled,hint};
 }
 
 export async function changeChannel(userId:string,channelId:string,action:'enable'|'disable'|'rollback',reason:string,

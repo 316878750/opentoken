@@ -1,6 +1,9 @@
 // Loaded only by the integration runner. No test process sends external requests.
+import undici from 'undici';
+undici.fetch=(url,options)=>globalThis.fetch(url,options);
 const originalFetch = globalThis.fetch;
 const checkouts = new Map();
+let rotationTests=0;
 const subscriptionReads = new Map();
 
 function stripeFixture(url,options) {
@@ -85,6 +88,10 @@ globalThis.fetch = async (input,options) => {
   }
   if (url.href==='https://managed-provider.example/v1/chat/completions') {
     const model = JSON.parse(options.body).model;
+    const headers=new Headers(options.headers);
+    if(headers.get('x-title')==='rotation-test' && ++rotationTests>1)return new Response('unauthorized',{status:401});
+    if(headers.has('OpenAI-Project') && (headers.get('openai-organization')!=='org-fixture'||JSON.parse(options.body).temperature!==0.25))
+      throw Error('Channel settings did not reach the upstream together');
     const auth = new Headers(options.headers).get('authorization');
     if (options.redirect!=='error' || !['Bearer test-provider-blue','Bearer test-provider-green','Bearer test-provider-bad'].includes(auth)) {
       throw new Error('Unexpected managed channel credentials or redirect policy');

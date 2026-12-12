@@ -1536,6 +1536,9 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   assert.equal((await post('/credentials',registration,operatorCookie)).status,403);
   assert.equal((await post('/credentials',registration,adminCookie.split('; ').filter(c=>!c.startsWith('opentoken_admin_recent=')).join('; '))).status,403);
   assert.equal((await post('/credentials',{...registration,baseUrl:'http://invalid.example'})).status,400);
+  const rootAddress=await post('/credentials',{...registration,operationId:crypto.randomUUID(),baseUrl:'https://managed-provider.example/'});
+  assert.equal(rootAddress.data.endpoint,'https://managed-provider.example/v1/chat/completions');
+  assert.equal((await post('/credentials',{...registration,baseUrl:'https://managed-provider.example/v1/models'})).status,400);
   const createdCredential=await post('/credentials',registration);
   assert.equal(createdCredential.status,201);
   const {ref}=createdCredential.data;
@@ -1553,7 +1556,11 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   assert.equal(standby.status,201);
   const policy = {priority:20,weight:60,automaticFailover:true,standbyChannelId:standby.data.id,
     failoverThreshold:4,failoverCooldownSeconds:120,autoPublishModels:['vendor/managed'],autoPublishGroup:'pilot',discoveryIntervalMinutes:30};
-  const first = await post('',draft('Primary',ref,policy));
+  for(const invalid of [{organization:'bad'},{headers:{Authorization:'blocked'}},{parameters:{max_tokens:200}}]){
+    assert.equal((await post('',{...draft('Invalid',ref),...invalid})).status,400);
+  }
+  const first = await post('',{...draft('Primary',ref,policy),organization:'org-fixture',headers:{'OpenAI-Project':'proj_example'},
+    parameters:{temperature:0.25}});
   assert.equal(first.status,201);
   const path = '/'+first.data.id;
   const oldVersion = first.data.versionId;
@@ -1653,6 +1660,16 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   assert.equal((await getLegacy()).status,'managed');
   assert.equal(await legacyListed(),true);
   assert.equal((await post(imported+'/disable',{reason})).status,200);
+  const expiring=await post('',{...draft('Expiring',ref),bindings:[{...binding,model:'compatible-chat'}],
+    testModel:{upstreamModel:'vendor/managed',streaming:false,tokenField:'max_tokens'},headers:{'X-Title':'rotation-test'},autoDisable:true});
+  const checkRotation=(binding)=>post('/'+expiring.data.id+'/test',{versionId:expiring.data.versionId,binding});
+  assert.equal((await checkRotation(0)).data.status,'passed');
+  assert.equal((await post('/'+expiring.data.id+'/enable',{versionId:expiring.data.versionId,reason})).status,200);
+  assert.equal((await checkRotation(-1)).data.disabled,false);
+  assert.equal(await legacyListed(),true);
+  const rotatedAuth=await checkRotation(0);
+  assert.equal(rotatedAuth.data.disabled,true);
+  assert.match(rotatedAuth.data.hint,/HTTP 401/);
   assert.equal(await legacyListed(),false);
   if(process.env.OPENTOKEN_PLAYWRIGHT_MODULE){
     const {chromium}=await import(process.env.OPENTOKEN_PLAYWRIGHT_MODULE);

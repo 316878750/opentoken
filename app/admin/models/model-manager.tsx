@@ -3,7 +3,8 @@
 import { useState, type FormEvent } from 'react';
 import type { AdminModelCatalog } from '@/lib/admin-models';
 import { api, ApiError, money, useData } from '../../console';
-import { ActionFeedback } from '../list-controls';
+import {Drawer} from '../drawer';
+import { ActionFeedback,ListPager } from '../list-controls';
 
 const endpoint = '/api/admin/models';
 const slug = '[a-z0-9][a-z0-9\\-]*';
@@ -21,17 +22,24 @@ function decimal(micros:string|undefined) {
   return String(amount/1_000_000n)+(fractional ? '.'+fractional : '');
 }
 
-export function ModelManager({timeZone}:{timeZone:string}) {
+export function ModelManager({timeZone,discount=false}:{timeZone:string;discount?:boolean}) {
   const catalog = useData<AdminModelCatalog>(endpoint);
   const data = catalog.error ? undefined : catalog.data;
+  const [search,setSearch]=useState('');
+  const [page,setPage]=useState(1);
+  const [tab,setTab]=useState('全部');
   const [selectedModel,setSelectedModel] = useState('');
   const [selectedGroup,setSelectedGroup] = useState('');
   const [editor,setEditor] = useState<Editor|null>(null);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const [notice,setNotice] = useState('');
-  const model = data?.models.find(item=>item.code===selectedModel) ?? data?.models[0];
+
   const group = data?.groups.find(item=>item.code===selectedGroup) ?? data?.groups[0];
+  const matches=(data?.models??[]).filter(row=>row.code.includes(search.trim().toLowerCase()) &&
+    (tab==='全部' || (tab==='已上架'?row.enabled:tab==='已下架'?!row.enabled:!row.rates.some(r=>r.group===group?.code && !r.closedAt))));
+  const last=Math.max(1,Math.ceil(matches.length/10)), index=Math.min(last,page);
+  const model=matches.find(row=>row.code===selectedModel)??matches[(index-1)*10];
   const rates = model?.rates.filter(item=>item.group===group?.code) ?? [];
   const current = rates.find(item=>!item.closedAt);
   const binding = model?.bindings.find(item=>item.group===group?.code);
@@ -43,7 +51,7 @@ export function ModelManager({timeZone}:{timeZone:string}) {
     setBusy(true); setError(''); setNotice('');
     try {
       await api<{id:string}>(endpoint+'/'+action,{method:'POST',body:JSON.stringify(payload),signal:AbortSignal.timeout(12000)});
-      if (action==='create' && 'code' in payload) setSelectedModel(String(payload.code));
+      if (action==='create' && 'code' in payload) {setSelectedModel(String(payload.code));setSearch(String(payload.code));setTab('全部');setPage(1);}
       if (action==='group-create' && 'code' in payload) setSelectedGroup(String(payload.code));
       setEditor(null);
       setNotice(action==='rate-publish' ? '新费率已发布。新请求使用此版本。' : '变更已保存。');
@@ -84,47 +92,70 @@ export function ModelManager({timeZone}:{timeZone:string}) {
     }
   }
 
+  const title=discount?'模型折扣':'模型管理';
   return <>
     <section className="panel">
-      <h1>模型管理</h1>
+      <h1>{title}</h1>
+      {discount && <p className="tip">按模型与定价分组发布倍率，影响该组全体用户的新请求。1× 为原价，0.8× 为八折。此处不支持个人折扣。</p>}
+      <div className="admin-tabs">{['全部','已上架','已下架','未定价'].map(item=><button key={item} aria-pressed={tab===item}
+        onClick={()=>{setTab(item);setPage(1);}}>{item}</button>)}</div>
       <div className="filters">
-        <label>对外模型<select value={model?.code??''} disabled={busy} onChange={event=>{setSelectedModel(event.target.value);setEditor(null);}}>
-          {data?.models.map(row=><option key={row.code} value={row.code}>{row.code} · {row.enabled?'已启用':'已下架'}</option>)}
-        </select></label>
-        <label>定价分组<select value={group?.code??''} disabled={busy} onChange={event=>{setSelectedGroup(event.target.value);setEditor(null);}}>
+        <label>模型名称<input type="search" value={search} placeholder="搜索模型名称" onChange={e=>{setSearch(e.target.value);setPage(1);}}/></label>
+        <label>定价分组<select value={group?.code??''} disabled={busy} onChange={event=>{setSelectedGroup(event.target.value);setPage(1);setEditor(null);}}>
           {data?.groups.map(row=><option key={row.code} value={row.code}>{row.name} · {row.code}</option>)}
         </select></label>
-        {data?.canWrite && <><button disabled={busy} onClick={()=>open({kind:'create'})}>新增模型</button>
+        <button onClick={()=>{setSearch('');setTab('全部');setPage(1);setSelectedGroup('');}}>重置</button>
+        {!discount && data?.canWrite && <><button className="primary" disabled={busy} onClick={()=>open({kind:'create'})}>新增模型</button>
           <button disabled={busy} onClick={()=>open({kind:'group-create'})}>新增分组</button></>}
         <button disabled={busy} onClick={catalog.refresh}>刷新</button>
       </div>
       {catalog.error && <p className="error" role="alert">{catalog.error}</p>}
       {!data && !catalog.error && <p role="status">正在读取模型…</p>}
       {data && !data.canWrite && <p>当前账号可查看模型、分组和费率。</p>}
-      {model && <>
-        <h2>{model.code}</h2>
-        <p>模型{model.enabled?'已启用':'已下架'} · 上下文上限 {model.maxContextTokens.toLocaleString('zh-CN')} · 输出上限 {model.maxOutputTokens} Token</p>
-        {data?.canWrite && model.canManageState && <button disabled={busy}
-          onClick={()=>open({kind:'state',code:model.code,enabled:!model.enabled})}>{model.enabled?'下架模型':'上架模型'}</button>}
-      </>}
+      {data && !matches.length && <p className="list-empty">没有符合条件的模型。</p>}
+      {!!matches.length && <div className="table-wrap"><table className="phone-records" aria-label={title+'列表'}>
+        <thead><tr><th>模型名称</th><th>状态</th><th>{discount?'分组':'上下文 / 输出'}</th><th>输入 / 缓存 / 输出（美元／百万 Token）</th><th>倍率</th><th>操作</th></tr></thead>
+        <tbody>{matches.slice((index-1)*10,index*10).map(row=>{
+          const rate=row.rates.find(r=>r.group===group?.code && !r.closedAt);
+          return <tr key={row.code}>
+            <td data-label="模型名称" className="record-wide"><strong>{row.code}</strong></td>
+            <td data-label="状态"><span className={'tag '+(row.enabled?'ok':'off')}>{row.enabled?'已上架':'已下架'}</span></td>
+            <td data-label={discount?'分组':'上下文 / 输出'}>{discount?group?.code:row.maxContextTokens.toLocaleString()+' / '+row.maxOutputTokens.toLocaleString()}</td>
+            <td className="record-wide" data-label="基础价（美元／百万 Token）">{rate?[rate.inputMicros,rate.cacheMicros,rate.outputMicros].map(decimal).join(' / '):'未定价'}</td>
+            <td data-label="倍率">{rate?rate.multiplierBps/10000+'×':'—'}</td>
+            <td className="record-wide" data-label="操作">
+              <button onClick={()=>{setSelectedModel(row.code);document.getElementById('rate-history')?.scrollIntoView({block:'center'});}}>详情</button>
+              {data?.canWrite && group && (row.canManageState || rate?.canPublish) && <button onClick={()=>{
+                setSelectedModel(row.code);open({kind:'rate-publish',draft:{model:row.code,group:group.code,current:rate}});
+              }}>{discount?'编辑倍率':'定价'}</button>}
+              {!discount && data?.canWrite && row.canManageState && <button onClick={()=>open({kind:'state',code:row.code,enabled:!row.enabled})}>{row.enabled?'下架':'上架'}</button>}
+            </td>
+          </tr>;
+        })}</tbody>
+      </table></div>}
+      {matches.length>10 && <ListPager page={index} onPrevious={index>1?()=>setPage(index-1):undefined} onNext={index<last?()=>setPage(index+1):undefined}/>}
+    </section>
+    {!editor && <ActionFeedback busy={busy} message={notice} error={error}/>}
+    {!!matches.length && model && group && <section id="rate-history" className="panel">
+      <h2>{model.code} · {group.name}</h2>
       {group && <>
-        <h2>{group.name}</h2>
+
         <p>分组 {group.code} · {group.enabled?'已启用':'已停用'}</p>
         <p>{binding
           ? <>上游模型 <code>{binding.upstreamModel}</code> · {binding.effective?'渠道就绪':'渠道未就绪'} · {binding.streaming?'支持流式':'非流式'}</>
           : current && !current.canPublish ? '此组合的费率由系统或环境配置维护。' : '此组合尚无已发布的渠道绑定。'}
           {' '}<a href="/admin/channels">查看渠道管理</a></p>
         {data?.canWrite && <div className="filters">
-          <button disabled={busy} onClick={()=>open({kind:'group-rename',code:group.code,name:group.name})}>修改分组名称</button>
+          {!discount && <><button disabled={busy} onClick={()=>open({kind:'group-rename',code:group.code,name:group.name})}>修改分组名称</button>
           <button disabled={busy} onClick={()=>open({kind:'group-state',code:group.code,enabled:!group.enabled})}>
-            {group.enabled?'停用分组':'启用分组'}</button>
+            {group.enabled?'停用分组':'启用分组'}</button></>}
           {editableRate && model && <button className="primary" disabled={busy} onClick={()=>open({kind:'rate-publish',
             draft:{model:model.code,group:group.code,current}})}>发布费率</button>}
         </div>}
       </>}
-    </section>
-    <ActionFeedback busy={busy} message={notice} error={error}/>
-    {data?.canWrite && editor && <form className="panel" key={editor.kind} onSubmit={submit}>
+    </section>}
+    {data?.canWrite && editor && <Drawer title={title} busy={busy} onClose={()=>setEditor(null)}><form className="panel" key={editor.kind} onSubmit={submit}>
+      <ActionFeedback busy={busy} error={error}/>
       <fieldset disabled={busy}>
         <legend>{{create:'新增模型','group-create':'新增分组','group-rename':'修改分组名称',state:'确认模型状态',
           'group-state':'确认分组状态','rate-publish':'发布费率'}[editor.kind]}</legend>
@@ -140,7 +171,7 @@ export function ModelManager({timeZone}:{timeZone:string}) {
           <p>{editor.enabled ? '启用' : '停用'} <strong>{editor.code}</strong>{editor.enabled ? '。'
             : '。相关模型将停止接收新请求，已发出的请求与历史账单仍可核对。'}</p>}
         {editor.kind==='rate-publish' && <>
-          <p>{editor.draft.model} · {editor.draft.group} · USD / 百万 Token</p>
+          <p>{editor.draft.model} · {editor.draft.group} · USD / 百万 Token</p><p className="tip">新版本会影响该分组全部用户。请核对三项基础价格及倍率。</p>
           <div className="filters">
             <label>输入<input name="inputUsd" required inputMode="decimal" pattern={pricePattern} defaultValue={decimal(editor.draft.current?.inputMicros)}/></label>
             <label>缓存读取<input name="cachedUsd" required inputMode="decimal" pattern={pricePattern} defaultValue={decimal(editor.draft.current?.cacheMicros)}/></label>
@@ -154,8 +185,8 @@ export function ModelManager({timeZone}:{timeZone:string}) {
         <div className="filters"><button className="primary" type="submit">{busy?'提交中…':'确认提交'}</button>
           <button type="button" onClick={()=>setEditor(null)}>取消</button></div>
       </fieldset>
-    </form>}
-    {model && group && <section className="panel">
+    </form></Drawer>}
+    {!!matches.length && model && group && <section className="panel">
       <h2>费率版本</h2>
       {rates.length===0 ? <p className="list-empty">所选模型与分组暂无费率版本。</p> : <div className="table-wrap"><table className="phone-records">
         <caption>每百万 Token 的基础价格</caption>

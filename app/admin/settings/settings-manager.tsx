@@ -22,6 +22,7 @@ function formValues(row:SettingVersion) {
     singleMicros:dollars(row.singleMicros),dailyMicros:dollars(row.dailyMicros)};
 }
 export function SettingsManager({initial}:{initial:SettingsRead}) {
+  const [section,setSection]=useState('运营设置');
   const [page,setPage] = useState(initial);
   const [fields,setFields] = useState(formValues(initial.current));
   const [reason,setReason] = useState('');
@@ -50,26 +51,32 @@ export function SettingsManager({initial}:{initial:SettingsRead}) {
       await refresh();
     });
   }
-  return <><section className="panel"><h1>系统设置</h1><p>当前版本 {page.current.version}</p>
+  return <><section className="panel"><h1>系统设置</h1>
+    <div className="admin-tabs">{['运营设置','额度限制',...(editable?['设置版本']:[])].map(tab=><button
+      key={tab} aria-pressed={section===tab} onClick={()=>setSection(tab)}>{tab}</button>)}</div>
+    <div className="tool-row"><span>当前版本 {page.current.version}</span><a href="/admin/model-discount">分组与模型定价 ↗</a></div>
+    {section!=='设置版本' && <>
     <form onSubmit={save}>
       <fieldset disabled={!editable || busy || restore!==null}>
         {Object.entries(labels).map(([key,label])=>{
           const name = key as keyof typeof labels;
+          if((section==='额度限制')!==name.endsWith('Micros'))return null;
           const props = {value:fields[name],onChange:(e:{target:{value:string}})=>setFields({...fields,[name]:e.target.value})};
           return <label key={name}>{label}{name==='announcement'?<textarea {...props} maxLength={1000}/>:<input {...props}
             required={name!=='supportUrl'} type={name==='supportUrl'?'url':'text'} />}</label>;
         })}
       </fieldset>
-      {editable && <><label>变更原因<input value={reason} maxLength={200} required onChange={e=>setReason(e.target.value)}/></label>
+      {editable && <><p className="muted">发布会同时保存运营设置和额度限制。切换标签可核对各项输入。</p>
+        <label>变更原因<input value={reason} maxLength={200} required onChange={e=>setReason(e.target.value)}/></label>
         {restore!==null && <p>将恢复版本 {restore} 的全部设置，并生成新版本。</p>}
         <button disabled={busy} className="primary">{restore===null?'发布设置':'确认回退到版本 '+restore}</button>
         {restore!==null && <button type="button" onClick={()=>setRestore(null)}>取消回退</button>}</>}
       <button type="button" disabled={busy} onClick={()=>void run(async()=>{await refresh();setNotice('已重新加载当前版本。');})}>重新加载</button>
-    </form><ActionFeedback busy={busy} message={notice} error={error}/></section>
-    {page.history && <section className="panel"><h2>设置版本</h2>{page.history.map(row=><details key={row.version}>
+    </form></>}<ActionFeedback busy={busy} message={notice} error={error}/></section>
+    {section==='设置版本' && page.history && <section className="panel"><h2>设置版本</h2>{page.history.map(row=><details key={row.version}>
       <summary>版本 {row.version}</summary><dl>{Object.entries(formValues(row)).map(([key,value])=><div key={key}>
         <dt>{labels[key as keyof typeof labels]}</dt><dd>{value||'未设置'}</dd></div>)}</dl>
-      {row.version<page.current.version && <button disabled={busy} onClick={()=>setRestore(row.version)}>选择此版本回退</button>}</details>)}
+      {row.version<page.current.version && <button disabled={busy} onClick={()=>{setRestore(row.version);setReason('');setSection('运营设置');}}>选择此版本回退</button>}</details>)}
       {Number(page.history.at(-1)?.version)>0 && <button disabled={busy} onClick={()=>void run(async()=>{
         const older = await api<SettingsRead>(endpoint+'?before='+page.history!.at(-1)!.version);
         setPage({...page,history:[...page.history!,...older.history??[]]});

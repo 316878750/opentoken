@@ -2096,14 +2096,17 @@ test('admin navigation on each module matches the current role and page', async(
   await changeAdminRole(owner,'system_admin','initial_setup');
   await changeAdminRole(staff,'operator');
   await changeAdminRole(auditStaff,'auditor');
-  const all = ['/admin','/admin/channels','/admin/models','/admin/users','/admin/login-logs','/admin/operation-logs','/admin/settings'];
+  const all = ['/admin/channels','/admin/models','/admin/users','/admin/model-discount','/admin/invoices','/admin','/admin/login-logs','/admin/operation-logs','/admin/settings'];
   for (const [email,visible] of [
     ['owner@example.test',all],
-    ['staff@example.test',all.filter(path=>path!=='/admin/login-logs')],
+    ['staff@example.test',all.filter(path=>!['/admin/login-logs','/admin/invoices'].includes(path))],
     ['auditor@example.test',['/admin','/admin/login-logs','/admin/operation-logs']],
   ]) {
     const login = await request('/api/session/login',loginPayload(email));
     const headers = {cookie:login.headers.get('set-cookie').split(';')[0]};
+    for(const path of all.filter(path=>!visible.includes(path))){
+      assert.equal((await fetch(base+path,{headers})).status,404,path+' not permitted');
+    }
     for (const path of visible) {
       const page = await fetch(base+path,{headers});
       assert.equal(page.status,200);
@@ -2312,6 +2315,15 @@ test('Stripe sandbox subscription reflects authoritative status and protects the
   assert.equal(await stripeEvent('invoice.paid',invoice,{id:'evt_fixture_renewal'}),200);
   assert.equal((await record()).periodEnd,renewed.periodEnd);
   assert.equal((await request('/api/billing',{sessionOverride})).data.invoices.length,1);
+  await changeAdminRole(owner,'system_admin','initial_setup');
+  const invoiceAdmin=await request('/api/session/login',loginPayload('owner@example.test'));
+  const invoiceHeaders={cookie:invoiceAdmin.headers.get('set-cookie').split(';')[0]};
+  const invoiceView=await fetch(base+'/admin/invoices?q=fixture_renewal&kind=subscription_cycle',{headers:invoiceHeaders});
+  assert.equal(invoiceView.status,200);
+  assert.match(await invoiceView.text(),/in_fixture_renewal/);
+  const filteredView=await fetch(base+'/admin/invoices?kind=subscription_create',{headers:invoiceHeaders});
+  assert.equal(filteredView.status,200);
+  assert.doesNotMatch(await filteredView.text(),/in_fixture_renewal/);
   assert.equal((await request('/api/billing',{sessionOverride})).data.limits.rpm,60);
   const proDashboard=(await request('/api/dashboard',{sessionOverride})).data;
   assert.deepEqual([proDashboard.accountRpmLimit,proDashboard.keySlotLimit],[60,20]);

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AdminRedeemIssue, AdminRedeemPage, RedeemCodeStatus } from '@/lib/admin-redeem';
 import { api, ApiError, money, useData } from '../console';
+import {Drawer} from './drawer';
 import { ActionFeedback, ListPager } from './list-controls';
 
 const endpoint = '/api/admin/redeem-codes';
@@ -10,6 +11,7 @@ const statuses: Record<RedeemCodeStatus,string> = {active:'可兑换',expired:'�
 type IssueInput = {amountUsd:string;expiresAt:string;operationId:string};
 
 export function RedeemCodes({actorId,canWrite,timeZone}:{timeZone:string;actorId:string;canWrite:boolean}) {
+  const [creating,setCreating]=useState(false);
   const [filter,setFilter] = useState('');
   const [cursors,setCursors] = useState<string[]>([]);
   const cursor = cursors.at(-1);
@@ -76,7 +78,7 @@ export function RedeemCodes({actorId,canWrite,timeZone}:{timeZone:string;actorId
         signal:AbortSignal.any([controller.signal,AbortSignal.timeout(12000)])});
       if (controller.signal.aborted) return;
       clearPending();
-      form.current?.reset();
+      form.current?.reset();setCreating(false);
       setFilter(''); setCursors([]); codes.refresh();
       if (result.code) setSecret(result.code);
       else setMessage(`签发记录 ${result.id} 已存在，当前状态为${statuses[result.status]}。`);
@@ -114,19 +116,21 @@ export function RedeemCodes({actorId,canWrite,timeZone}:{timeZone:string;actorId
 
   return <section className="panel" aria-labelledby="redeem-codes-title">
     <h1 id="redeem-codes-title">兑换码管理</h1>
-    {canWrite && <form ref={form} className="filters" onSubmit={submit}>
+    {canWrite && <button disabled={!restored || busy} className="primary" onClick={()=>{setCreating(true);setError('');setMessage('');}}>{pending?'核对签发结果':'签发兑换码'}</button>}
+    {canWrite && creating && <Drawer title="签发兑换码" onClose={()=>setCreating(false)} busy={busy}>
+    <section className="panel"><ActionFeedback busy={busy} error={error}/><form ref={form} className="filters" onSubmit={submit}>
       <label>面额（美元）<input name="amountUsd" required inputMode="decimal" maxLength={20} disabled={busy || !!pending}/></label>
       <label>有效期（本地时间）<input type="datetime-local" name="expiresAt" required disabled={busy || !!pending}/></label>
       {pending
         ? <button type="button" disabled={busy} onClick={()=>void issue(pending)}>核对签发结果</button>
         : <button className="primary" disabled={!restored || busy}>签发兑换码</button>}
-    </form>}
-    <ActionFeedback busy={busy} error={error} message={message}/>
-    {voiding && <div role="group" aria-label="确认作废">
-      <p>作废兑换码 {voiding} 后，持有人将无法兑换。</p>
+    </form></section></Drawer>}
+    {!creating && !voiding && <ActionFeedback busy={busy} error={error} message={message}/>}
+    {voiding && <Drawer title="确认作废" busy={busy} onClose={()=>setVoiding('')}><div className="panel" role="group" aria-label="确认作废">
+      <ActionFeedback busy={busy} error={error}/><p>作废兑换码 {voiding} 后，持有人将无法兑换。</p>
       <button disabled={busy} onClick={()=>void confirmVoid()}>确认作废</button>{' '}
       <button disabled={busy} onClick={()=>setVoiding('')}>取消</button>
-    </div>}
+    </div></Drawer>}
     <div className="filters">
       <label>状态<select value={filter} disabled={busy} onChange={event=>{setFilter(event.target.value);setCursors([]);setVoiding('');}}>
         <option value="">全部</option>

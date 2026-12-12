@@ -1,0 +1,121 @@
+/* The admin workspace has a separate light palette. */
+.shell.admin-shell {
+  color-scheme: light;
+  --zc-color-bg:#f5f6f7; --zc-color-text:#1c1f23; --zc-color-text-muted:#606772;
+  --zc-color-border:#e8eaee; --zc-color-border-input:#dce0e5; --zc-color-surface:white;
+  --zc-color-accent:#0064c9; --zc-color-on-accent:white; --zc-color-accent-hover:#0057af; --zc-color-focus:#1677df;
+  --zc-color-danger:#b92332; --zc-color-danger-surface:#fff1f0; --zc-color-success:#087549; --zc-color-success-surface:#e7f8f0;
+  --zc-color-warning:#915100; --zc-color-warning-surface:#fff4db;
+  --zc-type-sm-size:13px; --zc-radius-sm:6px; --zc-radius-md:8px;
+  grid-template-columns:168px minmax(0,1fr); grid-template-rows:52px 1fr;
+  color:var(--zc-color-text); background:white; font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif;
+}
+.admin-shell .admin-header {grid-column:1/-1;position:sticky;top:0;z-index:3;background:white;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 20px;border-bottom:1px solid #eee}
+.admin-shell .admin-header a {margin:0;color:#20242b;text-decoration:none;font-weight:600}
+.admin-shell .admin-header a:hover {color:var(--zc-color-accent)}
+.admin-shell .admin-header div,.admin-shell .admin-header form {display:flex;align-items:center;gap:22px}
+.admin-shell .admin-header form {font-size:13px;gap:12px}
+.admin-shell aside {position:sticky;top:52px;height:calc(100dvh - 52px);overflow:auto;display:flex;flex-direction:column;padding:16px 10px 8px}
+.admin-shell .admin-section {font-size:12px;font-weight:500;color:#68717b;padding:0 10px}
+.admin-shell nav {margin-top:8px;gap:3px;display:grid}
+.admin-shell nav a {display:flex;align-items:center;gap:11px;border:0;border-radius:7px;padding:9px 12px;color:#424955;white-space:nowrap}
+.admin-shell nav a[aria-current] {background:#eaf4ff;color:#0064c9}
+.admin-shell nav a.console-return {margin-top:14px;border-top:1px solid #eee;border-radius:0}
+.admin-shell .collapse-nav {margin-top:auto;background:white;color:#535b66}
+.admin-shell .workspace {max-width:none;padding:22px}
+.admin-shell .panel {margin:0 0 16px;padding:18px 20px;border:1px solid #e8eaee;border-radius:15px;box-shadow:0 1px 4px #15273f05}
+.admin-shell .panel h1 {font-size:17px;line-height:1.5;margin:0 0 12px;letter-spacing:0}
+.admin-shell h2,.admin-shell h3 {font-size:15px;line-height:1.5;margin:14px 0 8px}
+.admin-shell .filters,.admin-shell .actions,.admin-shell .tool-row {display:flex;align-items:end;flex-wrap:wrap;gap:8px}
+.admin-shell .tool-row {align-items:center;padding:9px 0;border-bottom:1px solid #eff0f1}
+.admin-shell .push {margin-left:auto}
+.admin-shell :where(input:not([type=checkbox]),select,button,textarea) {min-height:32px;font-size:13px;line-height:1.45;padding:5px 10px;border:1px solid transparent;border-radius:6px;background:#f3f4f5;color:#24282f}
+.admin-shell :is(input:not([type=checkbox]),select,textarea) {width:100%;background:#f3f4f5}
+.admin-shell :is(input:not([type=checkbox]),textarea,select):focus {background:white;border-color:#4098ee;outline:1px solid #4098ee}
+.admin-shell input[type=checkbox] {min-height:16px;width:16px;height:16px;margin:0;accent-color:#0064c9}
+.admin-shell label:has(input[type=checkbox]) {display:flex;align-items:center;gap:7px;min-height:32px;margin:0}
+.admin-shell button {font-weight:550}
+.admin-shell button:hover:not(:disabled) {background:#e7ebef}
+.admin-shell button.primary,.admin-shell td button {color:#0064c9}
+.admin-shell button.primary {background:#eaf4ff}
+.admin-shell button.danger {color:var(--zc-color-danger);background:#fff1f0}
+.admin-shell button:disabled {opacity:.58;cursor:not-allowed}
+.admin-shell .filters label {flex:1 1 150px;max-width:260px}
+.admin-shell .table-wrap {border:0;margin:10px 0;border-radius:0}
+.admin-shell table {width:100%;font-size:13px}
+.admin-shell th,.admin-shell td {padding:12px 10px;text-align:left;border:0;border-bottom:1px solid #eee;vertical-align:middle}
+.admin-shell th {color:#555e6c;background:#f8f9fa;font-weight:500}
+.admin-shell tr:hover td {background:#fafbfc}
+.admin-shell td button {min-height:27px;padding:3px 7px;margin:2px}
+.admin-shell .compact td {padding-block:5px}
+.admin-shell code {font-size:12px;color:#515f73}
+.admin-shell .admin-tabs {display:flex;align-items:center;gap:4px;border-bottom:1px solid #eee;overflow-x:auto}
+.admin-shell .admin-tabs button {background:white;white-space:nowrap;color:#555e69;border-radius:6px 6px 0 0;padding:8px 13px}
+.admin-shell .admin-tabs button[aria-pressed=true] {border:1px solid #e7eaee;border-bottom-color:#1975d2;color:#151a21}
+.admin-shell .admin-tabs small {background:#eee;margin-left:8px;border-radius:16px;padding:1px 7px;font-weight:500}
+.admin-shell .admin-tabs button[aria-pressed=true] small {background:#ffe4e1;color:#912922}
+.admin-shell .tag {display:inline-block;padding:2px 7px;margin:2px 3px 2px 0;background:#edf3ff;color:#335aac;border-radius:5px;font-size:12px}
+.admin-shell .tag.ok {background:#e3f8ed;color:#0b7042}
+.admin-shell .tag.off {background:#f1f2f4;color:#515862}
+.admin-shell .tip {padding:10px 12px;border-radius:6px;background:#fff6e3;color:#804b04;margin:10px 0}
+.admin-shell .list-empty {padding:38px 10px;text-align:center;color:#657083;border:0}
+.admin-shell details {padding:10px 0}
+.admin-shell summary {cursor:pointer;font-weight:550}
+.admin-shell fieldset {border:1px solid #e4e7eb;border-radius:9px;padding:12px 14px;margin:12px 0}
+.admin-shell legend {font-weight:600;padding:0 5px}
+.admin-shell .admin-drawer {margin:0 0 0 auto;width:min(660px,100%);height:100dvh;max-height:none;max-width:100%;border:0;border-radius:0;box-shadow:-8px 0 50px #1e29421c;padding:0;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+body:has(.admin-drawer[open]) {overflow:hidden}
+.admin-shell .admin-drawer::backdrop {background:#161d2959}
+.admin-shell .admin-drawer>header {position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;padding:14px 22px;border-bottom:1px solid #eee;background:white;font-size:17px}
+.admin-shell .admin-drawer>header button {font-size:19px;padding:0 10px}
+.admin-shell .admin-drawer .panel {border:0;box-shadow:none;margin:0;padding:16px 22px}
+.admin-shell .admin-drawer .filters label {max-width:none;flex:1 1 210px}
+.admin-shell .admin-drawer .actions {position:sticky;bottom:0;z-index:1;margin:18px -22px -16px;padding:14px 22px max(14px,env(safe-area-inset-bottom));border-top:1px solid #eee;background:white}
+.admin-shell .admin-drawer fieldset .actions {position:static;margin:12px 0 0;padding:0;border:0}
+.admin-shell .admin-drawer button.primary {color:white;background:#0064c9}
+.admin-shell .admin-drawer button.primary:hover {background:#0057af}
+.admin-shell .admin-drawer :is(input,select,button,summary) {scroll-margin-block:85px}
+.admin-shell .admin-drawer li {margin-block:10px}
+@media(min-width:64rem){
+  .admin-shell[data-collapsed=true] {grid-template-columns:62px minmax(0,1fr)}
+  .admin-shell[data-collapsed=true] :is(nav span,.admin-section) {display:none}
+}
+@media(max-width:63.99rem){
+  .shell.admin-shell {display:block}
+  .admin-shell .admin-header {min-height:48px}
+  .admin-shell aside {position:static;display:block;height:auto;padding:8px 12px}
+  .admin-shell .collapse-nav {display:none}
+  .admin-shell nav {display:flex;flex-wrap:wrap}
+  .admin-shell nav a.console-return {margin:0;border:0}
+  .admin-shell .workspace {padding:12px}
+}
+@media(max-width:39.99rem){
+  .shell.admin-shell aside {display:grid}
+  .admin-shell .admin-header {padding:0 12px}
+  .admin-shell .admin-header div {display:none}
+  .admin-shell .panel {padding:12px;border-radius:10px}
+  .admin-shell .filters label {max-width:none;flex-basis:130px}
+  .admin-shell input:not([type=checkbox]),.admin-shell select,.admin-shell textarea {font-size:16px;min-height:42px}
+  .admin-shell button,.admin-shell td button {min-height:38px}
+  .admin-shell .phone-records td {padding:0;border:0}
+  .admin-shell .admin-drawer .filters label {flex-basis:100%}
+  .admin-shell .admin-header form {gap:7px}
+  .admin-shell nav a {padding:8px 5px}
+  .admin-shell .admin-tabs button {padding-inline:8px}
+  .admin-shell .push {margin:0}
+}
+
+.admin-shell .tool-row select {width:auto;max-width:100%}
+.admin-shell .tool-row>input[type=search] {width:158px}
+.admin-shell .tool-row>input.push {width:245px}
+.admin-shell .tool-row>label {display:flex;align-items:center;gap:8px;margin-block:0}
+.admin-shell .tool-row .list-pager {margin:0 0 0 auto;gap:10px}
+.admin-shell .tool-row .list-pager .actions {margin:0}
+.admin-shell .model-picker {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:4px;max-height:212px;overflow:auto;padding:8px}
+.admin-shell .model-picker label {overflow-wrap:anywhere;min-width:0}
+.admin-shell .model-picker input {flex:none}
+.admin-shell .admin-drawer .tool-row {border:0}
+@media(max-width:39.99rem) {
+  .admin-shell .tool-row>input[type=search] {width:100%}
+  .admin-shell .tool-row .list-pager {width:100%}
+}

@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import type { AdminUser, AdminUserPage } from '@/lib/admin-users';
 import { api, ApiError, money, useData } from '../../console';
+import {Drawer} from '../drawer';
 import { ActionFeedback, ListPager } from '../list-controls';
 
 const endpoint = '/api/admin/users';
@@ -103,10 +104,10 @@ export function UserManager({timeZone}:{timeZone:string}) {
         <thead><tr><th scope="col">账号</th><th scope="col">状态</th><th scope="col">后台角色</th>{data.canWrite && <><th scope="col">钱包</th><th scope="col">操作</th></>}</tr></thead>
         <tbody>{data.items.map(user=><tr key={user.id}>
           <td data-label="账号" className="record-wide">{user.email ?? '邮箱不可用'}<br/><code>{user.id}</code></td>
-          <td data-label="状态">{statuses[user.status]}<br/>{user.deletedAt
+          <td data-label="状态"><span className={'tag '+(user.status==='active'?'ok':'off')}>{statuses[user.status]}</span><br/>{user.deletedAt
             ? <time dateTime={user.deletedAt}>{new Date(user.deletedAt).toLocaleString('zh-CN',{timeZone,timeZoneName:'short'})}</time>
             : user.emailConfirmed?'邮箱已验证':'邮箱待验证'}</td>
-          <td data-label="后台角色">{user.role ? roleNames[user.role] : '普通用户'}</td>
+          <td data-label="后台角色"><span className="tag">{user.role ? roleNames[user.role] : '普通用户'}</span></td>
           {data.canWrite && <><td data-label="钱包" className="record-wide">{user.wallet ? <>
             余额 {money(user.wallet.balanceMicros)}<br/>
             用量预占 {money(user.wallet.heldMicros)}<br/>
@@ -122,11 +123,11 @@ export function UserManager({timeZone}:{timeZone:string}) {
         onPrevious={cursor?()=>{setCursors(cursors.slice(0,-1));setEditor(null);}:undefined}
         onNext={data?.nextCursor?()=>{setCursors([...cursors,data.nextCursor!]);setEditor(null);}:undefined}/>
     </section>
-    <ActionFeedback busy={busy} message={notice} error={error}/>
-    {data?.canWrite && editor && <form className="panel" key={editor.kind+editor.user.id} onSubmit={submit}>
+    {!editor && !inviting && <ActionFeedback busy={busy} message={notice} error={error}/>}
+    {data?.canWrite && editor && <Drawer title="编辑用户" busy={busy} onClose={()=>setEditor(null)}><form className="panel" key={editor.kind+editor.user.id} onSubmit={submit}>
       <h2>{editor.kind==='delete' ? '删除 OpenToken 账号' : editor.kind==='role' ? '变更后台角色'
         : editor.user.suspended ? '恢复账号' : '停用账号'}</h2>
-      <p>{editor.user.email ?? editor.user.id}</p>
+      <p>{editor.user.email ?? editor.user.id}</p><ActionFeedback busy={busy} error={error}/>
       <fieldset disabled={busy}>
         {editor.kind==='role' && <label>后台角色<select name="role" defaultValue={editor.user.role??''}>
           <option value="">普通用户</option>
@@ -145,8 +146,9 @@ export function UserManager({timeZone}:{timeZone:string}) {
         <div className="actions"><button className={editor.kind==='delete'?'danger':'primary'}>
           {editor.kind==='delete'?'确认删除':'确认变更'}</button><button type="button" onClick={()=>setEditor(null)}>取消</button></div>
       </fieldset>
-    </form>}
-    {data?.canInvite && inviting && <section className="panel">
+    </form></Drawer>}
+    {data?.canInvite && inviting && <Drawer title="添加用户" busy={busy} onClose={clearInvite}><section className="panel">
+      <ActionFeedback busy={busy} error={error} message={notice}/>
       <h2>邀请普通用户</h2>
       {inviteLink ? <>
         <p>链接只显示一次。请通过私密渠道交给收件人，关闭后无法再次查看。</p>
@@ -162,6 +164,6 @@ export function UserManager({timeZone}:{timeZone:string}) {
         <div className="actions"><button className="primary" disabled={busy}>{operationId?'核对邀请':'签发链接'}</button>
           <button type="button" disabled={busy} onClick={clearInvite}>取消</button></div>
       </form>}
-    </section>}
+    </section></Drawer>}
   </>;
 }

@@ -80,6 +80,19 @@ test('manual settlement uses the original rate and repeats without another debit
   assert.deepEqual(row,{status:'settled',balance_micros:'9837100',held_micros:'0',key_held:'0',key_spent:'162900',audit_count:1,debit_count:1});
 });
 
+test('manual settlement uses the frozen personal multiplier even when group pricing exceeds the hold', async () => {
+  const id = await reserve('review');
+  await database.query(`UPDATE gateway.usage_requests u SET effective_multiplier_bps=5000, rate_id=r.id
+    FROM gateway.model_rates r WHERE u.id=$1 AND u.model_id=r.model_id AND u.group_id=r.group_id
+      AND r.cached_input_micros_per_mtok=500000000`,[id]);
+  // 3,000 cached tokens at the original group rate exceed the hold. The frozen 0.5x fits.
+  const settle = () => resolve(id,'settle','personal-rate-receipt',[3000,3000,0]);
+  assert.deepEqual(await settle(),{status:'settled',replayed:false,chargedMicros:'750000',releasedMicros:'250000'});
+  assert.equal((await settle()).replayed,true);
+  const {rows} = await database.query('SELECT delta_micros::text FROM gateway.wallet_entries WHERE request_id=$1',[id]);
+  assert.deepEqual(rows,[{delta_micros:'-750000'}]);
+});
+
 test('manual release requires evidence, retains the balance and records its actor', async () => {
   const id = await reserve('review');
   await assert.rejects(resolve(id,'release',' '),/evidence/i);

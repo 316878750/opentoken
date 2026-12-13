@@ -1,16 +1,17 @@
+import {changeEntry,profileBody} from './admin-directory';
 import { randomUUID } from 'node:crypto';
 import * as z from 'zod';
 import { adminRole, type AdminRole } from './admin';
 import { store } from './data';
 import { Fault } from './gateway';
-import { generatePilotInvite, inviteRecipientDigest, PilotInviteError, pilotInvitesConfigured } from './pilot-invite.mjs';
+import { generatePilotInvitation, inviteRecipientDigest, PilotInviteError, pilotInvitesConfigured } from './pilot-invite.mjs';
 
 const role = z.enum(['system_admin','operator','auditor']).nullable();
 const state = z.enum(['active','pending','suspended','auth_blocked','deleted']);
 const reason = z.string().trim().min(3).max(160);
 const revision = z.string().regex(/^(?:0|[1-9]\d{0,18})$/);
 export const userListInput = z.strictObject({
-  search:z.string().trim().min(1).max(254).optional(), status:state.optional(), cursor:z.uuid().optional(),
+  group:z.string().regex(/^[a-z0-9-]{1,40}$/).optional(),search:z.string().trim().min(1).max(254).optional(), status:state.optional(), cursor:z.uuid().optional(),
   limit:z.string().regex(/^(?:[1-9]|[1-4][0-9]|50)$/).default('25').transform(Number),
 });
 export const userChangeInput = z.discriminatedUnion('action',[
@@ -20,10 +21,11 @@ export const userChangeInput = z.discriminatedUnion('action',[
     confirmation:z.string().trim().toLowerCase().pipe(z.uuid()),reason})}),
 ]);
 export const userInviteInput = z.strictObject({
-  email:z.string().trim().toLowerCase().pipe(z.email().max(254)),operationId:z.uuid(),
+  email:z.string().trim().toLowerCase().pipe(z.email().max(254)),operationId:z.uuid(),profile:profileBody.optional(),
 });
 
 export type AdminUser = {
+  profile:{username:string;displayName:string;note:string}|null;profileRevision:string|null;createdAt:string|null;groups:string[]|null;spentMicros:string|null;
   id:string;email:string|null;emailConfirmed:boolean;status:z.infer<typeof state>;role:AdminRole|null;
   revision:string;suspended:boolean;deletedAt:string|null;wallet:{balanceMicros:string;heldMicros:string;refundHeldMicros:string}|null;
 };
@@ -60,8 +62,8 @@ export async function listAdminUsers(actor:string,filters:z.infer<typeof userLis
   const access = await adminRole(actor);
   if (access!=='system_admin' && access!=='operator') throw userFault('user_forbidden');
   const {rows:[{items}]} = await store().db.query<{items:AdminUser[]|null}>(
-    'SELECT gateway.admin_list_users($1,$2,$3,$4,$5) AS items',
-    [actor,filters.search??null,filters.status??null,filters.cursor??null,filters.limit]);
+    'SELECT gateway.admin_user_directory($1,$2,$3,$4,$5,$6) AS items',
+    [actor,filters.search??null,filters.status??null,filters.cursor??null,filters.limit,filters.group??null]);
   if (!items) throw userFault('user_forbidden');
   const page = items.slice(0,filters.limit);
   return {items:page,nextCursor:items.length>filters.limit ? page.at(-1)!.id : null,
@@ -80,23 +82,25 @@ export async function writeAdminUser(actor:string,target:string,change:z.infer<t
   return {id:target,revision:result.revision,requestId};
 }
 
-export async function inviteAdminUser(actor:string,input:z.infer<typeof userInviteInput>,origin:string) {
+export async function inviteAdminUser(actor:string,input:z.infer<typeof userInviteInput>,origin:string,recent:boolean) {
   if (!pilotInvitesConfigured()) {
     const role = await adminRole(actor);
     if (role!=='system_admin' && role!=='operator') throw userFault('user_forbidden');
     throw new Fault(503,'invite_unavailable','此环境尚未配置用户邀请。');
   }
-  const {email,operationId} = input;
+  const {email,operationId,profile} = input;
+  if(profile && (!recent || await adminRole(actor)!=='system_admin'))throw userFault('user_forbidden');
   const requestId = randomUUID();
   const {db} = store();
   const {rows:[{denied}]} = await db.query<{denied:string|null}>(
     'SELECT gateway.admin_begin_user_invite($1,$2,$3,$4,$5) AS denied',
     [actor,requestId,operationId,email,inviteRecipientDigest(process.env.GATEWAY_SECRET,email)]);
   if (denied) throw userFault(denied,requestId);
-  let link:string|undefined;
+  let link:string|undefined,invitedId:string|undefined;
   let result = 'issued';
   try {
-    link = await generatePilotInvite(email,{...process.env,APP_ORIGIN:origin});
+    const invite=await generatePilotInvitation(email,{...process.env,APP_ORIGIN:origin});
+    link=invite.link;invitedId=invite.userId;
   } catch (failure) {
     result = failure instanceof PilotInviteError && failure.definitive ? 'failed' : 'unknown';
   }
@@ -104,5 +108,12 @@ export async function inviteAdminUser(actor:string,input:z.infer<typeof userInvi
     'SELECT gateway.admin_finish_user_invite($1,$2,$3,$4) AS "canReveal"',[actor,randomUUID(),operationId,result]);
   if (!canReveal) throw userFault('user_forbidden',requestId);
   if (!link) throw userFault(result==='failed' ? 'invite_failed' : 'invite_unknown',requestId);
+  if(profile){
+    // Preserve the one-time link even when profile validation races a separate edit.
+    try{
+      if(!invitedId||!z.uuid().safeParse(invitedId).success)throw new Error();
+      await changeEntry(actor,{kind:'profile',name:invitedId,expected:null,body:profile},recent);
+    }catch{return {operationId,requestId,link,profilePending:true};}
+  }
   return {operationId,requestId,link};
 }

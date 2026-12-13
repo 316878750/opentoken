@@ -1,3 +1,11 @@
+import type {Entry} from './admin-directory';
+const order=['精确','前缀','后缀','包含'];
+export function lookupDisplay(model:string,entries:Entry[]):Entry|undefined{
+  return entries.filter(e=>e.kind==='model'&&(
+    e.body.match==='精确'?e.name===model:e.body.match==='前缀'?model.startsWith(e.name):
+    e.body.match==='后缀'?model.endsWith(e.name):model.includes(e.name)))
+    .sort((a,b)=>order.indexOf(a.body.match)-order.indexOf(b.body.match)||b.name.length-a.name.length)[0];
+}
 type BaseRate = {
   model:string; maxContextTokens:number; maxOutputTokens:number; streaming:boolean;
   inputMicros:string; cacheMicros:string; outputMicros:string; upstream:string;
@@ -8,20 +16,24 @@ function standardPrice(values:string[]) {
   return {low:String(sorted[0]),high:String(sorted[sorted.length-1])};
 }
 
-export function marketCatalog(rates:BaseRate[]) {
+export function marketCatalog(rates:BaseRate[],entries:Entry[]=[]) {
   const models=new Map<string,BaseRate[]>();
   for(const rate of rates){
     const rows=models.get(rate.model)??[];
     rows.push(rate);
     models.set(rate.model,rows);
   }
-  return Array.from(models,([model,rows])=>({
+  return Array.from(models,([model,rows])=>{
+    const display=lookupDisplay(model,entries)?.body;
+    return {
+    ...(display?{display}:{}),
     model, maxContextTokens:rows[0].maxContextTokens, maxOutputTokens:rows[0].maxOutputTokens,
     mock:rows[0].upstream==='mock', streaming:rows.some(r=>r.streaming),
     input:standardPrice(rows.map(r=>r.inputMicros)),
     cached:standardPrice(rows.map(r=>r.cacheMicros)),
     output:standardPrice(rows.map(r=>r.outputMicros)),
-  })).sort((a,b)=>Number(a.mock)-Number(b.mock)||a.model.localeCompare(b.model));
+  };}).filter(m=>!m.display||m.display.enabled&&m.display.featured)
+    .sort((a,b)=>(b.display?.weight??0)-(a.display?.weight??0)||Number(a.mock)-Number(b.mock)||a.model.localeCompare(b.model));
 }
 
 export type MarketModel = ReturnType<typeof marketCatalog>[number];

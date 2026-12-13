@@ -82,7 +82,7 @@ export function Market({models}:{models:MarketModel[]|null}) {
   },[models,ids]);
   const selected=ids.flatMap(id=>models?.find(m=>m.model===id)??[]);
   const [field,direction]=sort.split('-');
-  const matches=models?.filter(r=>r.model.toLowerCase().includes(query.trim().toLowerCase()) && (!streaming || r.streaming))??[];
+  const matches=models?.filter(r=>[r.model,r.display?.tags,r.display?.vendor,r.display?.description].join(' ').toLowerCase().includes(query.trim().toLowerCase()) && (!streaming || r.streaming))??[];
   const shown=pricedModels(matches,limits,priceFields.find(f=>f===field)??'',direction==='desc');
   const invalid=priceFields.some(f=>maxPriceMicros(limits[f])===undefined);
   const activeFilterCount=Number(streaming)+priceFields.filter(f=>limits[f].trim()!=='').length;
@@ -125,6 +125,12 @@ export function Market({models}:{models:MarketModel[]|null}) {
             <div className="market-grid">{shown.map(r=><article className="market-card" key={r.model}>
               <div className="model-identity"><div className="market-cap"><span>{r.mock?'模拟模型':'API 模型'}</span><span>{r.streaming?'支持流式':'非流式'}</span></div>
               <h2>{r.model}</h2>
+              {r.display&&<><p className="market-limits">{[r.display.vendor,r.display.tags,r.display.offer].filter(Boolean).join(' · ')}</p>
+                {r.display.description&&<p>{r.display.description}</p>}
+                <details><summary>模型资料</summary>
+                  {[r.display.provider,r.display.types,r.display.input,r.display.output,r.display.spec,r.display.released].filter(Boolean).join(' · ')}
+                  {Object.entries(r.display.endpoints).map(([name,ep])=><p key={name}>{name} · {ep.method} {ep.path}</p>)}
+                </details></>}
               <p className="market-limits">上下文 {r.maxContextTokens.toLocaleString('zh-CN')} · 最大输出 {r.maxOutputTokens.toLocaleString('zh-CN')} Token</p>
               </div><dl>{priceFields.map(f=><div key={f}><dt>{priceLabels[f]}</dt><dd>{priceText(r[f])}</dd></div>)}</dl>
               <div className="model-actions"><button className="market-copy" onClick={()=>copy(r.model)} aria-label={'复制 '+r.model+' 的模型 ID'}>复制 ID</button>

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 // Only the isolated integration fixture provides this account and supplier.
-export async function verifyChannelForm(base,chromium,width) {
+export async function verifyChannelForm(base,chromium,width,originalVersion) {
   assert.equal(new URL(base).hostname,'127.0.0.1');
   const browser=await chromium.launch({channel:process.env.OPENTOKEN_CHROME_CHANNEL||undefined});
   try {
@@ -114,11 +114,12 @@ export async function verifyChannelForm(base,chromium,width) {
     await drawer.getByLabel('变更原因').fill('隔离验收切换');
     await button('启用该草稿版本',drawer).click();
     await drawer.getByText('渠道已启用。').waitFor();
-    await drawer.getByLabel('回退版本').selectOption({index:1});
+    await drawer.getByLabel('回退版本').selectOption(originalVersion);
     await drawer.getByText('回退影响范围').waitFor();
     await drawer.getByLabel('变更原因').fill('隔离验收回退');
     await button('回退',drawer).click();
     await drawer.getByText('渠道已回退。').waitFor();
+    await drawer.getByLabel('回退版本').waitFor();
     await page.keyboard.press('Escape');
     await drawer.waitFor({state:'detached'});
     if(!mobile){
@@ -141,21 +142,77 @@ export async function verifyChannelForm(base,chromium,width) {
     await page.getByRole('link',{name:'模型管理',exact:true}).click();
     await page.getByLabel('模型名称').fill('managed-chat');
     await page.getByText('managed-chat',{exact:true}).first().waitFor();
-    await button('新增模型').click();
-    await drawer.getByLabel('代号').waitFor();
+    await button('添加模型').click();
+    await drawer.getByLabel('模型名称',{exact:true}).waitFor();
     await checkLayout('model form');
     await button('取消',drawer).click();
+    await button('＋ 新增供应商').click();
+    await drawer.getByLabel('供应商名称').fill('QA-'+width);
+    await button('提交',drawer).click();
+    await page.getByRole('button',{name:new RegExp('QA-'+width)}).waitFor();
+    await page.getByLabel('模型名称',{exact:true}).fill('managed-chat');
+    const modelRow=page.locator('tbody tr').filter({hasText:'managed-chat'}).first();
+    await button('编辑',modelRow).click();
+    await drawer.getByRole('combobox',{name:'供应商',exact:true}).selectOption('QA-'+width);
+    await drawer.getByLabel('描述').fill('test-display-'+width);
+    await button('填入模板',drawer).click();
+    await button('手动编辑',drawer).click();
+    assert.match(await drawer.getByLabel('端点 JSON').inputValue(),/chat/);
+    await button('提交',drawer).click();
+    await page.getByText('test-display-'+width,{exact:true}).waitFor();
+    await page.getByPlaceholder('搜索供应商').fill('QA-'+width);
+    await checkLayout('model list');
+    await button('删除',modelRow).click();
+    await button('确认删除',drawer).click();
+    await drawer.waitFor({state:'detached'});
     for(const [path,title] of [['model-discount','模型折扣'],['invoices','发票管理'],['users','用户管理'],
       ['login-logs','登录日志'],['operation-logs','操作日志'],['settings','系统设置'],['','兑换码管理']]){
       await page.goto(base+'/admin'+(path?'/'+path:''));
       await page.getByRole('heading',{name:title,exact:true}).waitFor();
-      if(path==='users')await button('变更角色').first().click();
+      if(path==='users'){
+        await button('添加用户').click();
+        await drawer.getByLabel('收件邮箱').waitFor();
+        await button('取消',drawer).click();
+        await page.getByLabel('用户搜索').fill('member@example.test');
+        await button('查询').click();
+        const member=page.locator('tbody tr').filter({hasText:'member@example.test'});
+        await button('提升',member).click();
+        await drawer.getByRole('heading',{name:'提升用户'}).waitFor();
+        await button('取消',drawer).click();
+        await page.getByLabel('用户搜索').fill('owner@example.test');
+        await button('查询').click();
+        const own=page.locator('tbody tr').filter({hasText:'owner@example.test'});
+        await button('编辑',own).click();
+        await drawer.getByLabel('用户名').fill('owner-'+width);
+        await drawer.getByLabel('显示名称').fill('Preview '+width);
+        await button('提交',drawer).click();
+        await own.getByText('owner-'+width,{exact:true}).waitFor();
+        await button('编辑',own).click();
+      }
       if(path.endsWith('-logs'))await button('查看详情').first().click();
       if(path==='settings'){
         await button('额度限制').click();await page.getByLabel(/运营单码上限/).waitFor();
         await button('设置版本').click();await page.locator('summary').first().waitFor();
       }
-      if(path==='model-discount')await page.getByRole('table',{name:'模型折扣列表'}).waitFor();
+      if(path==='model-discount'){
+        await page.getByText('暂无模型折扣').waitFor();
+        await button('添加模型折扣').click();
+        const dialog=page.getByRole('dialog',{name:'模型折扣设置'});
+        await dialog.getByLabel('选择用户').selectOption('30000000-0000-4000-8000-000000000006');
+        await dialog.getByRole('combobox',{name:'模型',exact:true}).selectOption('mock-text');
+        await dialog.getByLabel('倍率').fill('0.42');
+        await button('保存',dialog).click();
+        const table=page.getByRole('table',{name:'模型折扣列表'});
+        await table.getByText('0.42x').waitFor();
+        await checkLayout('personal discount table');
+        await button('编辑',table).click();
+        await dialog.getByLabel('倍率').fill('0.37');
+        await button('保存',dialog).click();
+        await table.getByText('0.37x').waitFor();
+        await button('删除',table).click();
+        await button('确认',dialog).click();
+        await page.getByText('暂无模型折扣').waitFor();
+      }
       if(path==='invoices')await page.getByText(/正式开票/).waitFor();
       if(!path)await button('签发兑换码').click();
       if(!path || path==='users' || path.endsWith('-logs'))await drawer.waitFor();

@@ -344,7 +344,7 @@ export async function changeChannel(userId:string,channelId:string,action:'enabl
     if (action==='enable' && version.id!==channel.draft_version_id && (channel.enabled || version.id!==channel.active_version_id)) {
       throw new Fault(409,'channel_stale_draft','该草稿已被替换，请刷新后操作。');
     }
-    if (action==='rollback' && (!channel.enabled || !version.published_at)) {
+    if (action==='rollback' && (!channel.enabled || !version.published_at || version.id===channel.active_version_id)) {
       throw new Fault(409,'channel_rollback_unavailable','仅能对启用的渠道回退到已发布版本。');
     }
     if (!version.config.bindings.length) throw new Fault(409,'channel_binding_required','至少绑定一个模型与分组。');

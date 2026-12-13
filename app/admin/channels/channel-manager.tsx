@@ -51,6 +51,7 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
   const [editing,setEditing] = useState<string|null>(null);
   const [draft,setDraft] = useState<Draft>(emptyDraft);
   const [reason,setReason] = useState('');
+  const [pendingVersion,setPendingVersion]=useState<string|null>(null);
   const [rollbackId,setRollbackId] = useState('');
   const [busy,setBusy] = useState(false);
   const [notice,setNotice] = useState('');
@@ -59,9 +60,11 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
   const currentDraft = selected?.draft;
   const primary=currentDraft?defaultIndex(currentDraft):-1;
   const otherPublished = selected?.active?.id!==currentDraft?.id ? selected?.active : null;
-  const rollbackVersion = selected?.history.find(version=>version.id===rollbackId);
+  const refreshingVersion=!!pendingVersion&&selected?.active?.id!==pendingVersion;
+  const rollbackVersion = selected?.history.find(version=>version.id===rollbackId && version.id!==selected.active?.id);
+  useEffect(()=>{if(pendingVersion===selected?.active?.id)setPendingVersion(null);},[pendingVersion,selected?.active?.id]);
   function view(id:string,mode:string){
-    setBatch(null);setProgress('');
+    setPendingVersion(null);setBatch(null);setProgress('');
     setSelected(id);setSection(mode);setEditing(null);setChecking(null);
     setReason('');setRollbackId('');setNotice('');setError('');
   }
@@ -124,7 +127,7 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
   async function change(action:'enable'|'disable'|'rollback',versionId?:string) {
     if (reason.trim().length<3) { setError('请填写至少三个字的变更原因。'); return; }
     const result = await post<{enabled:boolean}>('/'+selectedId+'/'+action,{versionId,reason:reason.trim()});
-    if (result) { setReason(''); setRollbackId(''); if(action==='disable')setSection('detail'); setNotice({enable:'渠道已启用。',disable:'渠道已停用。',rollback:'渠道已回退。'}[action]); }
+    if (result) { setPendingVersion(versionId??null);setReason(''); setRollbackId(''); if(action==='disable')setSection('detail'); setNotice({enable:'渠道已启用。',disable:'渠道已停用。',rollback:'渠道已回退。'}[action]); }
   }
 
   const conflict=(pair:Pair)=>data?.items.find(c=>c.enabled && c.id!==selectedId && c.active?.bindings.some(b=>pair.model===b.model && pair.group===b.group));
@@ -207,16 +210,17 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
         {selected.enabled && <p className="tip">停用将停止此渠道所有生效绑定的新请求。未保留的绑定在新版启用后也会停止服务。</p>}
         {selected.active && <details open><summary>上次发布的绑定</summary><ul>{affected(selected.active)}</ul></details>}
         <div className="filters"><label>变更原因<input maxLength={160} value={reason} onChange={e=>setReason(e.target.value)}/></label>
-          <button disabled={busy || !submitReady || (selected.enabled && selected.active?.id===currentDraft.id)}
+          <button disabled={busy || refreshingVersion || !submitReady || (selected.enabled && selected.active?.id===currentDraft.id)}
             onClick={()=>void change('enable',currentDraft.id)}>启用该草稿版本</button>
           {selected.enabled && <button disabled={busy} onClick={()=>{setSection('disable');setReason('');}}>停用渠道</button>}
           {!selected.enabled && selected.active && selected.active.id!==currentDraft.id && selected.active.credentialAvailable &&
             <button disabled={busy || selected.active.bindings.some(conflict)} onClick={()=>void change('enable',selected.active?.id)}>恢复上次生效版本</button>}
         </div>
-        {selected.enabled && <div className="filters"><label>回退版本<select value={rollbackId} onChange={e=>setRollbackId(e.target.value)}>
+        {refreshingVersion&&<p role="status">正在更新生效版本…</p>}
+        {selected.enabled && !refreshingVersion && <div className="filters"><label>回退版本<select value={rollbackId} onChange={e=>setRollbackId(e.target.value)}>
           <option value="">请选择</option>{selected.history.filter(v=>v.id!==selected.active?.id && v.credentialAvailable).map(v=>
             <option key={v.id} value={v.id}>{v.name} · {v.id.slice(0,8)} · {new Date(v.publishedAt!).toLocaleString('zh-CN',{timeZone,timeZoneName:'short'})}</option>)}</select></label>
-          <button disabled={busy || !rollbackId || rollbackVersion?.bindings.some(conflict)} onClick={()=>void change('rollback',rollbackId)}>回退</button></div>}
+          <button disabled={busy || !rollbackVersion || rollbackVersion.bindings.some(conflict)} onClick={()=>void change('rollback',rollbackId)}>回退</button></div>}
         {rollbackVersion && <><h3>回退影响范围</h3><ul>{affected(rollbackVersion)}</ul><ul>{rollbackVersion.bindings.map((item,index)=><li key={item.model+':'+item.group}>
           {item.model} · {item.group}{' '}<button disabled={busy} onClick={()=>askProbe(rollbackVersion,index)}>重新测试回退绑定</button>
         </li>)}</ul></>}

@@ -119,3 +119,43 @@ body:has(.admin-drawer[open]) {overflow:hidden}
   .admin-shell .tool-row>input[type=search] {width:100%}
   .admin-shell .tool-row .list-pager {width:100%}
 }
+
+.admin-shell .directory-query {margin:16px 0;align-items:center}
+.admin-shell .directory-query :is(input,select) {width:auto;flex:1 1 160px;min-width:0;max-width:320px}
+.admin-shell .directory-query button.primary {margin-right:auto;background:#0064c9;color:white}
+.admin-shell .directory-modal {width:min(448px,94vw);padding:22px;background:white;border:none;border-radius:12px;color:#1c1f23;box-shadow:0 10px 60px #1112}
+.admin-shell .directory-modal::backdrop {background:#151e3055}
+.admin-shell .directory-modal .actions {margin-top:20px;justify-content:flex-end}
+.admin-shell .directory-modal .primary {background:#0064c9;color:white}
+.admin-shell .directory-modal label,.admin-shell .directory-editor label {display:grid;gap:6px;margin-block:14px}
+.admin-shell .directory-modal h2 {margin-top:0;font-size:17px}
+.admin-shell .directory-editor {margin:0 auto 0 0;width:min(600px,100%);background:#f6f7f9}
+.admin-shell .directory-editor section {padding:16px;background:white;border:1px solid #eee;border-radius:10px}
+.admin-shell .directory-editor label:has(input[type=checkbox]) {display:flex}
+.admin-shell .directory-editor .field-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+.admin-shell .directory-editor .field-grid label {min-width:0}
+.admin-shell .vendor-tabs {display:flex;align-items:center;gap:6px;overflow-x:auto;padding:10px 0;white-space:nowrap}
+.admin-shell .vendor-tabs button {background:transparent;white-space:nowrap}
+.admin-shell .vendor-tabs button[aria-pressed=true],.admin-shell .tool-row button[aria-pressed=true] {background:#e8f3ff;color:#0064c9}
+.admin-shell .vendor-tabs small {margin-left:8px;border-radius:6px;padding:1px 6px;background:#0001}
+.admin-shell .directory-table td {overflow-wrap:anywhere;max-width:300px}
+.admin-shell .directory-query .primary,.admin-shell .directory-table strong {white-space:normal}
+@media(min-width:761px){
+.admin-shell .directory-table th {white-space:nowrap}
+.admin-shell .directory-table td {min-width:104px}
+.admin-shell .directory-table td:first-child {min-width:148px}
+.admin-shell .directory-table :is(td,th):last-child {position:sticky;right:0;background:white;box-shadow:-5px 0 9px #00000006;min-width:172px}
+}
+@media(max-width:600px){.admin-shell .directory-editor .field-grid {grid-template-columns:100%}
+.admin-shell .directory-query :is(input,select){max-width:none;width:100%}
+.admin-shell .directory-table td {max-width:100%}}
+
+.admin-shell .tool-row .directory-add {color:white;background:#0064c9}
+@media(min-width:761px){
+  .admin-shell .directory-table td[data-label="邮箱"],.admin-shell .directory-table td[data-label="模型名称"] {min-width:210px}
+  .admin-shell .directory-table td[data-label="用户名"] {min-width:140px}
+  .admin-shell .directory-table td[data-label="操作"] {min-width:208px}
+  .admin-shell .directory-table th:last-child {background:#f8f9fa}
+  .admin-shell .directory-table td[data-label="ID"],.admin-shell .directory-table td[data-label="图标"] {min-width:94px}
+}
+@media(max-width:639px){.admin-shell .directory-table td.empty-field {display:none}}

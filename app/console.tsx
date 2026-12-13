@@ -6,7 +6,7 @@ import { catalogPrice, guidePath, helpPath, pricingPath, type CatalogSelection }
 import { callExample, type ExampleLanguage } from '@/lib/call-example';
 import { ccSwitchImportUrl } from '@/lib/cc-switch';
 
-type Rate = {groupId:string;groupName:string;model:string;maxContextTokens:number;maxOutputTokens:number;inputMicros:string;cacheMicros:string;outputMicros:string;multiplierBps:number;upstream:'mock'|'openai'|'compatible';streaming:boolean};
+type Rate = {personal?:boolean;groupId:string;groupName:string;model:string;maxContextTokens:number;maxOutputTokens:number;inputMicros:string;cacheMicros:string;outputMicros:string;multiplierBps:number;upstream:'mock'|'openai'|'compatible';streaming:boolean};
 type KeyPolicy = {expiresAt:string|null;allowedIps:string[]};
 type KeyRow = KeyPolicy & {id:string;name:string;prefix:string;status:string;groupId:string;groupName:string;rpm:number;capMicros:string|null;spentMicros:string;heldMicros:string;remainingMicros:string|null};
 type GuideKey = Pick<KeyRow,'id'|'name'|'prefix'|'groupId'|'groupName'> & {ipRestricted:boolean};
@@ -328,7 +328,7 @@ export function Pricing({initialModel=''}:{initialModel?:string}) {
             const multiplier = basis==='group'?rate.multiplierBps:10000;
             return <tr key={rate.groupId+rate.model}><th scope="row"><code>{rate.model}</code><br/><small>{providers[rate.upstream]}</small></th>
               <td data-label="分组">{rate.groupName}</td><td data-label="输入">{catalogPrice(rate.inputMicros,multiplier)}</td><td data-label="缓存读取">{catalogPrice(rate.cacheMicros,multiplier)}</td>
-              <td data-label="输出">{catalogPrice(rate.outputMicros,multiplier)}</td><td data-label="倍率">{rate.multiplierBps/10000}×</td><td data-label="请求方式">{rate.streaming?'流式 / 非流式':'非流式'}</td>
+              <td data-label="输出">{catalogPrice(rate.outputMicros,multiplier)}</td><td data-label="倍率">{rate.multiplierBps/10000}×{rate.personal?' · 个人':''}</td><td data-label="请求方式">{rate.streaming?'流式 / 非流式':'非流式'}</td>
               <td data-label="接入" className="record-wide"><a href={guidePath({model:rate.model,groupId:rate.groupId})}>接入此模型</a>
                 {!compare && (modelCounts.get(rate.model)??0)>1 && <button onClick={()=>setCompare(rate.model)}>比较分组</button>}</td>
             </tr>;

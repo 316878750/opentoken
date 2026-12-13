@@ -66,11 +66,19 @@ function managedUpstream(rate:Rate,credentials:ChannelCredential[]):LiveUpstream
     cacheMicros:rate.cache_rate,outputMicros:rate.output_rate,groups:[]};
 }
 
-export async function catalog() {
+function effectiveMultiplier(group:number,personal:number|undefined){
+  return personal==null?group:personal*100;
+}
+export async function catalog(userId?:string) {
   const { db } = await store();
   const { rows } = await db.query<Rate>(availableRateQuery,[routeParameters(await channelCredentialRefs())]);
+  const discounts=new Map<string,number>();
+  if(userId){
+    const result=await db.query('SELECT model_id,percent FROM gateway.personal_discounts WHERE user_id=$1',[userId]);
+    for(const d of result.rows)discounts.set(d.model_id,d.percent);
+  }
   return rows.map(r => ({groupId:r.group_id,groupName:r.group_name,model:r.model,inputMicros:r.input_rate,
-      cacheMicros:r.cache_rate,outputMicros:r.output_rate,multiplierBps:r.multiplier,
+      cacheMicros:r.cache_rate,outputMicros:r.output_rate,multiplierBps:effectiveMultiplier(r.multiplier,discounts.get(r.model_id)),...(discounts.has(r.model_id)?{personal:true}:{}),
       maxContextTokens:r.max_context_tokens,maxOutputTokens:r.max_output_tokens,
       upstream:r.model===mockModel ? 'mock' : r.route_mode==='compatible' ? 'compatible' : 'openai',
       streaming:r.model===mockModel || r.streaming}));
@@ -246,6 +254,8 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
       throw new Fault(400,'stream_not_supported','当前模型只支持非流式调用。');
     }
     if (!quote.in_sync) throw new Fault(503,'seed_config_mismatch','兼容模型与种子费率不一致，请同步后再调用。');
+    const {rows:[personal]}=await tx.query('SELECT percent FROM gateway.personal_discounts WHERE user_id=$1 AND model_id=$2',[key.user_id,quote.model_id]);
+    quote.multiplier=effectiveMultiplier(quote.multiplier,personal?.percent);
     const assumedCached = BigInt(quote.cache_rate)>BigInt(quote.input_rate) ? quote.max_context_tokens : 0;
     const reserve = price(quote,quote.max_context_tokens,assumedCached,body.max_completion_tokens,quote.multiplier);
     if (BigInt(wallet.available) < reserve) throw new Fault(402,'insufficient_balance','可用余额不足以预留本次费用。');
@@ -264,10 +274,10 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
     if (tier && !tier.key_allowed) throw new Fault(403,'plan_key_limit','此密钥已超过当前套餐的可用密钥范围。');
     if (tier?.full) throw new Fault(429,'account_rate_limit','已达到账号每分钟请求上限。');
     const { rows:[entry] } = await tx.query<{id:string}>(`INSERT INTO gateway.usage_requests
-      (user_id,key_id,group_id,model_id,rate_id,upstream_model_snapshot,idempotency_key,request_fingerprint,reserved_micros,status,updated_at,channel_version_id)
-      SELECT $1,$2,$3,$4,$5,$6,$7,decode($8,'hex'),$9,'dispatched',clock_timestamp(),$10
+      (user_id,key_id,group_id,model_id,rate_id,upstream_model_snapshot,idempotency_key,request_fingerprint,reserved_micros,status,updated_at,channel_version_id,effective_multiplier_bps)
+      SELECT $1,$2,$3,$4,$5,$6,$7,decode($8,'hex'),$9,'dispatched',clock_timestamp(),$10,$11
       FROM gateway.api_keys WHERE id=$2 AND (expires_at IS NULL OR expires_at>clock_timestamp()) RETURNING id`,
-      [key.user_id,key.id,key.group_id,quote.model_id,quote.rate_id,quote.upstream_model,retry,fingerprint,reserve.toString(),quote.channel_version_id]);
+      [key.user_id,key.id,key.group_id,quote.model_id,quote.rate_id,quote.upstream_model,retry,fingerprint,reserve.toString(),quote.channel_version_id,quote.multiplier]);
     if (!entry) throw new Fault(401,'key_expired','API 密钥已到期。');
     await tx.query('UPDATE gateway.wallets SET held_micros=held_micros+$2,updated_at=now() WHERE user_id=$1',[key.user_id,reserve.toString()]);
     await tx.query('UPDATE gateway.api_keys SET held_micros=held_micros+$2,updated_at=now() WHERE id=$1',[key.id,reserve.toString()]);

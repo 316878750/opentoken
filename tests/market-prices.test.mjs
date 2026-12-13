@@ -24,3 +24,22 @@ test('every public price sorts numerically by the upper bound in both directions
     assert.deepEqual(pricedModels(models,empty,field,true),ordered.toReversed());
   }
 });
+
+test('market metadata uses the strongest match without changing rates or publishing inactive models',()=>{
+  const model='demo-large-v1';
+  const rows=[{...rate,model},{...rate,model:'abc'}];
+  const rule=(name,match,weight=1)=>({kind:'model',name,body:{description:name,enabled:true,featured:true,match,weight}});
+  const entries=[rule('large','包含'),rule('v1','后缀'),rule('demo','前缀'),rule('demo-large','前缀'),rule(model,'精确')];
+  for(const expected of [model,'demo-large','demo','v1','large']){
+    const result=marketCatalog(rows,entries);
+    assert.equal(result[0].model,model);
+    assert.equal(result[0].display.description,expected);
+    assert.deepEqual(result[0].input,{low:rate.inputMicros,high:rate.inputMicros});
+    assert.doesNotMatch(JSON.stringify(result),/private group|multiplierBps|groupName|groupId/);
+    entries.pop();
+  }
+  const hidden=rule(model,'精确');
+  hidden.body.enabled=false;
+  assert.deepEqual(marketCatalog(rows,[hidden,rule('demo','前缀')]).map(r=>r.model),['abc']);
+  assert.deepEqual(marketCatalog(rows,[rule('not-routed','精确',99)]).map(r=>r.model),['abc',model]);
+});

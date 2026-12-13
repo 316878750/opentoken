@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import type { AdminModelCatalog } from '@/lib/admin-models';
 import { api, ApiError, money, useData } from '../../console';
+import {ModelDirectory} from './model-directory';
 import {Drawer} from '../drawer';
 import { ActionFeedback,ListPager } from '../list-controls';
 
@@ -22,7 +23,8 @@ function decimal(micros:string|undefined) {
   return String(amount/1_000_000n)+(fractional ? '.'+fractional : '');
 }
 
-export function ModelManager({timeZone,discount=false}:{timeZone:string;discount?:boolean}) {
+export function ModelManager({timeZone}:{timeZone:string}) {
+  const [pricing,showPricing]=useState(false);
   const catalog = useData<AdminModelCatalog>(endpoint);
   const data = catalog.error ? undefined : catalog.data;
   const [search,setSearch]=useState('');
@@ -92,11 +94,13 @@ export function ModelManager({timeZone,discount=false}:{timeZone:string;discount
     }
   }
 
-  const title=discount?'模型折扣':'模型管理';
+  if(!pricing)return <ModelDirectory data={data} timeZone={timeZone} error={catalog.error} pricing={code=>{
+    setSearch(code);setSelectedModel(code);setTab('全部');setPage(1);showPricing(true);
+  }}/>;
+  const title='模型管理';
   return <>
     <section className="panel">
-      <h1>{title}</h1>
-      {discount && <p className="tip">按模型与定价分组发布倍率，影响该组全体用户的新请求。1× 为原价，0.8× 为八折。此处不支持个人折扣。</p>}
+      <div className="tool-row"><h1>{title}</h1><button onClick={()=>showPricing(false)}>返回模型资料</button></div>
       <div className="admin-tabs">{['全部','已上架','已下架','未定价'].map(item=><button key={item} aria-pressed={tab===item}
         onClick={()=>{setTab(item);setPage(1);}}>{item}</button>)}</div>
       <div className="filters">
@@ -105,7 +109,7 @@ export function ModelManager({timeZone,discount=false}:{timeZone:string;discount
           {data?.groups.map(row=><option key={row.code} value={row.code}>{row.name} · {row.code}</option>)}
         </select></label>
         <button onClick={()=>{setSearch('');setTab('全部');setPage(1);setSelectedGroup('');}}>重置</button>
-        {!discount && data?.canWrite && <><button className="primary" disabled={busy} onClick={()=>open({kind:'create'})}>新增模型</button>
+        {data?.canWrite && <><button className="primary" disabled={busy} onClick={()=>open({kind:'create'})}>新增计费模型</button>
           <button disabled={busy} onClick={()=>open({kind:'group-create'})}>新增分组</button></>}
         <button disabled={busy} onClick={catalog.refresh}>刷新</button>
       </div>
@@ -114,21 +118,21 @@ export function ModelManager({timeZone,discount=false}:{timeZone:string;discount
       {data && !data.canWrite && <p>当前账号可查看模型、分组和费率。</p>}
       {data && !matches.length && <p className="list-empty">没有符合条件的模型。</p>}
       {!!matches.length && <div className="table-wrap"><table className="phone-records" aria-label={title+'列表'}>
-        <thead><tr><th>模型名称</th><th>状态</th><th>{discount?'分组':'上下文 / 输出'}</th><th>输入 / 缓存 / 输出（美元／百万 Token）</th><th>倍率</th><th>操作</th></tr></thead>
+        <thead><tr><th>模型名称</th><th>状态</th><th>{'上下文 / 输出'}</th><th>输入 / 缓存 / 输出（美元／百万 Token）</th><th>倍率</th><th>操作</th></tr></thead>
         <tbody>{matches.slice((index-1)*10,index*10).map(row=>{
           const rate=row.rates.find(r=>r.group===group?.code && !r.closedAt);
           return <tr key={row.code}>
             <td data-label="模型名称" className="record-wide"><strong>{row.code}</strong></td>
             <td data-label="状态"><span className={'tag '+(row.enabled?'ok':'off')}>{row.enabled?'已上架':'已下架'}</span></td>
-            <td data-label={discount?'分组':'上下文 / 输出'}>{discount?group?.code:row.maxContextTokens.toLocaleString()+' / '+row.maxOutputTokens.toLocaleString()}</td>
+            <td data-label={'上下文 / 输出'}>{row.maxContextTokens.toLocaleString()+' / '+row.maxOutputTokens.toLocaleString()}</td>
             <td className="record-wide" data-label="基础价（美元／百万 Token）">{rate?[rate.inputMicros,rate.cacheMicros,rate.outputMicros].map(decimal).join(' / '):'未定价'}</td>
             <td data-label="倍率">{rate?rate.multiplierBps/10000+'×':'—'}</td>
             <td className="record-wide" data-label="操作">
               <button onClick={()=>{setSelectedModel(row.code);document.getElementById('rate-history')?.scrollIntoView({block:'center'});}}>详情</button>
               {data?.canWrite && group && (row.canManageState || rate?.canPublish) && <button onClick={()=>{
                 setSelectedModel(row.code);open({kind:'rate-publish',draft:{model:row.code,group:group.code,current:rate}});
-              }}>{discount?'编辑倍率':'定价'}</button>}
-              {!discount && data?.canWrite && row.canManageState && <button onClick={()=>open({kind:'state',code:row.code,enabled:!row.enabled})}>{row.enabled?'下架':'上架'}</button>}
+              }}>定价</button>}
+              {data?.canWrite && row.canManageState && <button onClick={()=>open({kind:'state',code:row.code,enabled:!row.enabled})}>{row.enabled?'下架':'上架'}</button>}
             </td>
           </tr>;
         })}</tbody>
@@ -146,9 +150,9 @@ export function ModelManager({timeZone,discount=false}:{timeZone:string;discount
           : current && !current.canPublish ? '此组合的费率由系统或环境配置维护。' : '此组合尚无已发布的渠道绑定。'}
           {' '}<a href="/admin/channels">查看渠道管理</a></p>
         {data?.canWrite && <div className="filters">
-          {!discount && <><button disabled={busy} onClick={()=>open({kind:'group-rename',code:group.code,name:group.name})}>修改分组名称</button>
+          <button disabled={busy} onClick={()=>open({kind:'group-rename',code:group.code,name:group.name})}>修改分组名称</button>
           <button disabled={busy} onClick={()=>open({kind:'group-state',code:group.code,enabled:!group.enabled})}>
-            {group.enabled?'停用分组':'启用分组'}</button></>}
+            {group.enabled?'停用分组':'启用分组'}</button>
           {editableRate && model && <button className="primary" disabled={busy} onClick={()=>open({kind:'rate-publish',
             draft:{model:model.code,group:group.code,current}})}>发布费率</button>}
         </div>}

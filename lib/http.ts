@@ -1,3 +1,4 @@
+import {directory,directoryChange,changeEntry} from './admin-directory';
 import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import * as z from 'zod';
@@ -218,11 +219,13 @@ export async function handle(req: NextRequest) {
     if (route==='GET /api/admin/operation-logs') {
       return json(await listAdminLogs(user,{kind:'operation',filters:parse(operationLogFilter,Object.fromEntries(req.nextUrl.searchParams))}));
     }
+    if(route==='GET /api/admin/directory'||route==='GET /api/admin/discounts')return json(await directory(user,path.endsWith('/discounts')));
+    if(route==='POST /api/admin/directory')return json(await changeEntry(user,parse(directoryChange,await body(req)),hasRecentAdminAuth(req,token)));
     if (route==='GET /api/admin/users') {
       return json(await listAdminUsers(user,parse(userListInput,Object.fromEntries(req.nextUrl.searchParams))));
     }
     if (route==='POST /api/admin/users/invitations') {
-      const invite = await inviteAdminUser(user,parse(userInviteInput,await body(req)),origin);
+      const invite = await inviteAdminUser(user,parse(userInviteInput,await body(req)),origin,hasRecentAdminAuth(req,token));
       return json(invite,201,invite.requestId);
     }
     const userAction = method==='POST' && /^\/api\/admin\/users\/([^/]+)\/(state|role|delete)$/.exec(path);
@@ -300,7 +303,7 @@ export async function handle(req: NextRequest) {
     if (route === 'GET /api/wallet/entries') {
       return json(await walletEntries(user,parse(ledgerFilter,Object.fromEntries(req.nextUrl.searchParams))));
     }
-    if (route === 'GET /api/catalog') return json({rates:await catalog()});
+    if (route === 'GET /api/catalog') return json({rates:await catalog(user)});
     if (route === 'GET /api/keys/options') return json(await keyOptions(user));
     if (route === 'GET /api/keys') {
       const query = req.nextUrl.searchParams;

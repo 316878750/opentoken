@@ -1674,7 +1674,7 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   if(process.env.OPENTOKEN_PLAYWRIGHT_MODULE){
     const {chromium}=await import(process.env.OPENTOKEN_PLAYWRIGHT_MODULE);
     const {verifyChannelForm}=await import('./channel-browser.mjs');
-    for(const width of [1360,390])await verifyChannelForm(base,chromium,width);
+    for(const width of [1360,390])await verifyChannelForm(base,chromium,width,oldVersion);
   }
 });
 
@@ -2518,4 +2518,79 @@ test('release rehearsal reconciles a managed credit and both call modes to the s
   assert.equal(audit[0].details.receiptId,redemption.data.receipt.id);
   const visible = JSON.stringify([ledger,audit,(await account('/api/keys')).data]);
   for (const secret of [key.data.secret,issue.data.code]) assert.equal(visible.includes(secret),false);
+});
+
+test('personal discount snapshot and directory edits stay isolated from other users and in-flight billing',async()=>{
+  await changeAdminRole(owner,'system_admin','initial_setup');
+  await changeAdminRole(staff,'operator');
+  const id=crypto.randomUUID(),email='discount-test@example.test';
+  identities.set(email,id);
+  await withDatabaseOwner(async()=>{
+    await database.query('INSERT INTO auth.users(id,email,email_confirmed_at) VALUES ($1,$2,now())',[id,email]);
+    await seed(admin,email,resolveLiveUpstreams(upstreamEnv));
+  });
+  const logins=await Promise.all(['owner@example.test','staff@example.test',email].map(name=>request('/api/session/login',loginPayload(name))));
+  const [adminCookie,operatorCookie,userCookie]=logins.map(l=>l.headers.getSetCookie().map(c=>c.split(';')[0]).join('; '));
+  const write=(body,sessionOverride=adminCookie)=>request('/api/admin/directory',{sessionOverride,method:'POST',body});
+  const read=(url,sessionOverride=adminCookie)=>request(url,{sessionOverride});
+  const vendor={kind:'vendor',name:'QA metadata',body:{icon:'QA',description:'sample'},expected:null};
+  const savedVendor=await write(vendor);
+  assert.equal(savedVendor.status,200);
+  const presentation={kind:'model',name:'mock-text',expected:null,body:{match:'精确',vendor:vendor.name,icon:'QA',description:'public-mock-directory',
+    provider:'',offer:'',tags:'',types:'',input:'',output:'',context:'',spec:'',maxInput:'',maxOutput:'',maxReasoning:'',released:'',
+    enabled:true,sync:false,featured:true,weight:40,endpoints:{chat:{method:'POST',path:'/v1/chat/completions'}}}};
+  const saved=await write(presentation);
+  assert.equal(saved.status,200);
+  assert.match(await (await fetch(base+'/')).text(),/public-mock-directory/);
+  assert.equal((await write({...vendor,body:null,expected:savedVendor.data.requestId})).status,409);
+  const hidden=await write({...presentation,body:{...presentation.body,featured:false},expected:saved.data.requestId});
+  assert.equal(hidden.status,200);
+  assert.doesNotMatch(await (await fetch(base+'/')).text(),/public-mock-directory/);
+  assert.equal((await write({...presentation,body:null,expected:hidden.data.requestId})).status,200);
+  assert.equal((await write({...vendor,body:null,expected:savedVendor.data.requestId})).status,200);
+  const profile={kind:'profile',name:id,body:{username:'qa-discount',displayName:'目录验收',note:'private note'},expected:null};
+  assert.equal((await write(profile,operatorCookie)).status,403);
+  assert.equal((await write(profile)).status,200);
+  assert.equal((await read('/api/admin/users?search='+encodeURIComponent('目录验收'))).data.items[0].id,id);
+  assert.doesNotMatch(JSON.stringify((await read('/api/admin/users?search='+id,operatorCookie)).data),/private note|qa-discount/);
+  const price=async user=>(await read('/api/catalog',user)).data.rates.find(r=>r.model==='mock-text'&&r.groupName==='试点分组');
+  const personal={kind:'discount',name:'mock-text',target:id,body:{percent:50},expected:null};
+  assert.equal((await write(personal,userCookie)).status,403);
+  assert.equal((await write(personal,operatorCookie)).status,403);
+  assert.equal((await write({...personal,body:{percent:101}})).status,400);
+  assert.equal((await read('/api/admin/discounts',userCookie)).status,403);
+  const add=await write(personal);
+  assert.equal(add.status,200);
+  assert.equal((await write(personal)).status,409);
+  assert.equal((await read('/api/admin/discounts')).data.items.find(d=>d.userId===id).username,'qa-discount');
+  assert.equal((await price(adminCookie)).multiplierBps,10000);
+  const rate=await price(userCookie);
+  assert.equal(rate.multiplierBps,5000);
+  const key=await request('/api/keys',{method:'POST',sessionOverride:userCookie,body:{name:'discount',groupId:rate.groupId,rpm:20}});
+  assert.equal(key.status,201);
+  assert.ok((await read('/api/admin/users?group=pilot')).data.items.some(u=>u.id===id));
+  const run=()=>request('/v1/chat/completions',{method:'POST',session:false,token:key.data.secret,
+    body:{model:'mock-text',messages:[{role:'user',content:'A local demo'}],max_completion_tokens:128}});
+  const call=run();
+  let hold;
+  for(let i=0;i<50&&!hold;i++){
+    hold=(await read('/api/usage?status=dispatched',userCookie)).data.items[0];if(!hold)await sleep(45);
+  }
+  assert.equal(hold.reservedMicros,'1000000');
+  const edit=await write({...personal,body:{percent:25},expected:add.data.requestId});
+  assert.equal(edit.status,200);
+  assert.equal((await call).status,200);
+  const bill=async requestId=>(await read('/api/usage?request_id='+requestId,userCookie)).data.items[0];
+  const first=await bill(hold.id);
+  assert.deepEqual([first.chargedMicros,first.releasedMicros,first.ledgerDeltaMicros],['375000','625000','-375000']);
+  const next=await run();
+  const second=await bill(next.data.id);
+  assert.deepEqual([second.reservedMicros,second.chargedMicros,second.ledgerDeltaMicros],['500000','187500','-187500']);
+  assert.equal((await write({...personal,body:null,expected:add.data.requestId})).status,409);
+  assert.equal((await write({...personal,body:null,expected:edit.data.requestId})).status,200);
+  assert.equal((await price(userCookie)).multiplierBps,10000);
+  assert.equal((await bill(hold.id)).chargedMicros,'375000');
+  const audit=await read('/api/admin/operation-logs?action=model.discount');
+  assert.equal(audit.status,200);
+  assert.ok(audit.data.items.filter(r=>r.targetId===id).length>=3);
 });

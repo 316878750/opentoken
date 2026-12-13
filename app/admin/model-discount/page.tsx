@@ -4,7 +4,7 @@ import { cookies } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
 import { adminAccess } from '@/lib/admin';
 import { sessionCookie } from '@/lib/session';
-import { ModelManager } from '../models/model-manager';
+import {DiscountManager} from './discount-manager';
 
 export default async function DiscountPage() {
   const {userId,role} = await adminAccess((await cookies()).get(sessionCookie)?.value,'admin.page');
@@ -12,6 +12,6 @@ export default async function DiscountPage() {
   if (role!=='system_admin' && role!=='operator') notFound();
   const {timeZone} = await siteDisplay();
   return <AdminShell role={role} path="/admin/model-discount">
-    <ModelManager timeZone={timeZone} discount/>
+    <DiscountManager timeZone={timeZone}/>
   </AdminShell>;
 }

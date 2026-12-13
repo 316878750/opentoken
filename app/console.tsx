@@ -7,7 +7,7 @@ import { catalogPrice, guidePath, helpPath, pricingPath, type CatalogSelection }
 import { callExample, type ExampleLanguage } from '@/lib/call-example';
 import { ccSwitchImportUrl } from '@/lib/cc-switch';
 
-type Rate = {personal?:boolean;groupId:string;groupName:string;model:string;maxContextTokens:number;maxOutputTokens:number;inputMicros:string;cacheMicros:string;outputMicros:string;multiplierBps:number;upstream:'mock'|'openai'|'compatible';streaming:boolean};
+type Rate = {personal?:boolean;groupId:string;groupName:string;model:string;maxContextTokens:number;maxOutputTokens:number;inputMicros:string;cacheMicros:string;outputMicros:string;groupDescription?:string;multiplierBps:number;upstream:'mock'|'openai'|'compatible';streaming:boolean};
 type KeyPolicy = {expiresAt:string|null;allowedIps:string[]};
 type KeyRow = KeyPolicy & {id:string;name:string;prefix:string;status:string;groupId:string;groupName:string;rpm:number;capMicros:string|null;spentMicros:string;heldMicros:string;remainingMicros:string|null};
 type GuideKey = Pick<KeyRow,'id'|'name'|'prefix'|'groupId'|'groupName'> & {ipRestricted:boolean};
@@ -741,7 +741,7 @@ export function Keys({selection}:{selection?:CatalogSelection}) {
         <p>完整密钥只在创建成功后显示一次。</p>
         <label>名称<input ref={nameField} name="name" required maxLength={80} placeholder="例如：本机测试" /></label>
         <label>分组<select name="groupId" required>{groups.map(rate =>
-          <option key={rate.groupId} value={rate.groupId}>{rate.groupName}</option>)}</select></label>
+          <option key={rate.groupId} value={rate.groupId}>{rate.groupName}{rate.groupDescription?` · ${rate.groupDescription}`:''}</option>)}</select></label>
         <p className="muted">更换分组需要新建密钥。</p>
         <label>累计额度（USD，可选）<input name="cap" inputMode="decimal" placeholder="留空时受钱包可用余额约束" /></label>
         <label>每分钟请求上限<input name="rpm" type="number" min={1} max={600} defaultValue={20} required /></label>

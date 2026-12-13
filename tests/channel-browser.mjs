@@ -191,6 +191,26 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
       }
       if(path.endsWith('-logs'))await button('查看详情').first().click();
       if(path==='settings'){
+        await button('分组与模型定价设置').click();
+        await page.getByText('模型计费编辑器').waitFor();
+        await checkLayout('price editor');
+        await button('分组相关设置').click();
+        await button('用户分组').click();
+        await page.getByLabel('用户搜索').waitFor();
+        await checkLayout('pricing members');
+        await button('特殊倍率与可用分组').click();await button('添加分组规则').click();
+        await checkLayout('group rules');
+        await button('未设置价格模型').click();await checkLayout('unpriced models');
+        await button('上游倍率同步').click();
+        await page.getByLabel('供应商报价 JSON').fill('[{"model":"sample","inputUsd":"2","cachedUsd":"1","outputUsd":"5"}]');
+        await button('对比报价').click();await page.getByText('未登记',{exact:true}).waitFor();
+        await checkLayout('quote differences');
+        await button('工具调用定价').click();await button('添加工具').click();
+        await page.getByLabel('工具标识').fill('search');await page.getByLabel('价格（美元／千次）').fill('4');
+        await page.getByLabel('试算工具').fill('search');
+        await page.getByText('$4 / 千次 · 默认').waitFor();await checkLayout('tool pricing');
+        await button('保存工具价格').click();await drawer.getByLabel('变更原因').waitFor();
+        await checkLayout('price confirmation');await button('取消',drawer).click();
         await button('额度限制').click();await page.getByLabel(/运营单码上限/).waitFor();
         await button('设置版本').click();await page.locator('summary').first().waitFor();
       }

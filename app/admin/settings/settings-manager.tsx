@@ -2,6 +2,7 @@
 import { useState, type FormEvent } from 'react';
 import type { SettingsRead, SettingVersion } from '@/lib/admin-settings';
 import { api } from '../../console';
+import {PricingSettings} from './pricing-settings';
 import { ActionFeedback } from '../list-controls';
 
 const endpoint = '/api/admin/settings';
@@ -52,9 +53,10 @@ export function SettingsManager({initial}:{initial:SettingsRead}) {
     });
   }
   return <><section className="panel"><h1>系统设置</h1>
-    <div className="admin-tabs">{['运营设置','额度限制',...(editable?['设置版本']:[])].map(tab=><button
+    <div className="admin-tabs">{['运营设置','额度限制','分组与模型定价设置',...(editable?['设置版本']:[])].map(tab=><button
       key={tab} aria-pressed={section===tab} onClick={()=>setSection(tab)}>{tab}</button>)}</div>
-    <div className="tool-row"><span>当前版本 {page.current.version}</span><a href="/admin/model-discount">分组与模型定价 ↗</a></div>
+    {section==='分组与模型定价设置'?<PricingSettings/>:<>
+    <div className="tool-row"><span>当前版本 {page.current.version}</span></div>
     {section!=='设置版本' && <>
     <form onSubmit={save}>
       <fieldset disabled={!editable || busy || restore!==null}>
@@ -72,7 +74,7 @@ export function SettingsManager({initial}:{initial:SettingsRead}) {
         <button disabled={busy} className="primary">{restore===null?'发布设置':'确认回退到版本 '+restore}</button>
         {restore!==null && <button type="button" onClick={()=>setRestore(null)}>取消回退</button>}</>}
       <button type="button" disabled={busy} onClick={()=>void run(async()=>{await refresh();setNotice('已重新加载当前版本。');})}>重新加载</button>
-    </form></>}<ActionFeedback busy={busy} message={notice} error={error}/></section>
+    </form></>}<ActionFeedback busy={busy} message={notice} error={error}/></>}</section>
     {section==='设置版本' && page.history && <section className="panel"><h2>设置版本</h2>{page.history.map(row=><details key={row.version}>
       <summary>版本 {row.version}</summary><dl>{Object.entries(formValues(row)).map(([key,value])=><div key={key}>
         <dt>{labels[key as keyof typeof labels]}</dt><dd>{value||'未设置'}</dd></div>)}</dl>

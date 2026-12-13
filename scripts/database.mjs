@@ -49,7 +49,7 @@ export async function migrate(client) {
       ['007','007-paid-pilot-preparation.sql'],['008','008-admin-access.sql'],['009','009-admin-redeem-codes.sql'],
       ['010','010-managed-channels.sql'],['011','011-admin-models.sql'],['012','012-admin-users.sql'],
       ['013','013-admin-user-deletion.sql'],['014','014-admin-log-queries.sql'],['015','015-system-settings.sql'],
-      ['016','016-key-access.sql'],['017','017-account-security.sql'],['018','018-channel-secrets.sql'],['019','019-admin-directory.sql']]) {
+      ['016','016-key-access.sql'],['017','017-account-security.sql'],['018','018-channel-secrets.sql'],['019','019-admin-directory.sql'],['020','020-pricing.sql']]) {
       if ((await client.query('SELECT 1 FROM gateway.schema_migrations WHERE version=$1',[version])).rowCount) continue;
       const source = await readFile(new URL('../replica/migrations/'+file,import.meta.url),'utf8');
       await client.query(source);
@@ -106,9 +106,16 @@ export async function seed(client,email,providers=resolveLiveUpstreams()) {
         if (!storedGroup.admin_managed && group.code!=='pilot' && storedGroup.name!==group.name) {
           throw new Error('The pricing group already uses a different name');
         }
-        const {rows:[current]} = await client.query(`SELECT id,input_micros_per_mtok::text AS input,
+        const {rows:[current]} = await client.query(`SELECT id,to_jsonb(model_rates)->>'source_rate_id' AS source_id,input_micros_per_mtok::text AS input,
           cached_input_micros_per_mtok::text AS cached,output_micros_per_mtok::text AS output,multiplier_bps
           FROM gateway.model_rates WHERE group_id=$1 AND model_id=$2 AND closed_at IS NULL`,[storedGroup.id,model.id]);
+        if (current?.source_id) {
+          const {rowCount}=await client.query(`SELECT 1 FROM gateway.model_rates WHERE id=$1 AND input_micros_per_mtok=$2
+            AND cached_input_micros_per_mtok=$3 AND output_micros_per_mtok=$4 AND multiplier_bps=$5`,
+          [current.source_id,live.inputMicros,live.cacheMicros,live.outputMicros,group.multiplierBps]);
+          if (!rowCount) throw new Error('Configured supplier quote changed. Review the retail override before reseeding.');
+          continue;
+        }
         if (current && current.input===live.inputMicros && current.cached===live.cacheMicros &&
           current.output===live.outputMicros && current.multiplier_bps===group.multiplierBps) continue;
         if (current) await client.query('UPDATE gateway.model_rates SET closed_at=now(),updated_at=now() WHERE id=$1',[current.id]);
@@ -223,7 +230,7 @@ async function main() {
   const client = connection(action==='check' ? 'DATABASE_URL' : 'MIGRATION_DATABASE_URL');
   try {
     await client.connect();
-    if (action==='migrate') { await migrate(client); console.log('Migrations 001–019 ready.'); }
+    if (action==='migrate') { await migrate(client); console.log('Migrations 001–020 ready.'); }
     if (action==='seed') {
       await seed(client,process.env.PILOT_EMAIL?.trim());
       console.log(process.env.PILOT_EMAIL?.trim() ? 'Model catalog and one-time pilot credit ready.' : 'Model catalog ready.');

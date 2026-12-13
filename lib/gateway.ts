@@ -20,8 +20,8 @@ type Rate = {
 
 const inSync = `(managed.version_id IS NOT NULL OR route.mode IS DISTINCT FROM 'compatible' OR (
     m.max_context_tokens=route.max_context AND m.max_output_tokens=route.max_output
-    AND r.input_micros_per_mtok=route.input_rate AND r.cached_input_micros_per_mtok=route.cache_rate
-    AND r.output_micros_per_mtok=route.output_rate AND r.multiplier_bps=route.multiplier
+    AND source.input_micros_per_mtok=route.input_rate AND source.cached_input_micros_per_mtok=route.cache_rate
+    AND source.output_micros_per_mtok=route.output_rate AND source.multiplier_bps=route.multiplier
   ))`;
 const rateQuery = `SELECT r.id AS rate_id, m.id AS model_id, g.id AS group_id, m.code AS model,
   coalesce(managed.upstream_model,m.upstream_model) AS upstream_model,
@@ -33,6 +33,7 @@ const rateQuery = `SELECT r.id AS rate_id, m.id AS model_id, g.id AS group_id, m
   r.input_micros_per_mtok::text AS input_rate, r.cached_input_micros_per_mtok::text AS cache_rate,
   r.output_micros_per_mtok::text AS output_rate, r.multiplier_bps AS multiplier
   FROM gateway.model_rates r JOIN gateway.models m ON m.id=r.model_id JOIN gateway.pricing_groups g ON g.id=r.group_id
+  JOIN gateway.model_rates source ON source.id=coalesce(r.source_rate_id,r.id)
   LEFT JOIN gateway.channel_runtime_routes managed ON managed.model_id=m.id AND managed.group_id=g.id
   LEFT JOIN gateway.channel_versions channel_version ON channel_version.id=managed.version_id
   LEFT JOIN jsonb_to_recordset($1::jsonb->'legacy') AS route(alias text, model text, group_code text, mode text,
@@ -72,13 +73,18 @@ function effectiveMultiplier(group:number,personal:number|undefined){
 export async function catalog(userId?:string) {
   const { db } = await store();
   const { rows } = await db.query<Rate>(availableRateQuery,[routeParameters(await channelCredentialRefs())]);
+  const terms=new Map<string,{allowed:boolean;bps:number|null;priority:number|null;description:string|null}>();
   const discounts=new Map<string,number>();
   if(userId){
+    const rules=await db.query('SELECT * FROM gateway.group_terms($1)',[userId]);
+    for(const r of rules.rows)terms.set(r.group_id,r);
     const result=await db.query('SELECT model_id,percent FROM gateway.personal_discounts WHERE user_id=$1',[userId]);
     for(const d of result.rows)discounts.set(d.model_id,d.percent);
   }
-  return rows.map(r => ({groupId:r.group_id,groupName:r.group_name,model:r.model,inputMicros:r.input_rate,
-      cacheMicros:r.cache_rate,outputMicros:r.output_rate,multiplierBps:effectiveMultiplier(r.multiplier,discounts.get(r.model_id)),...(discounts.has(r.model_id)?{personal:true}:{}),
+  return rows.filter(r=>!userId||terms.get(r.group_id)?.allowed)
+    .sort((a,b)=>(terms.get(a.group_id)?.priority??Infinity)-(terms.get(b.group_id)?.priority??Infinity))
+    .map(r => ({groupId:r.group_id,groupDescription:terms.get(r.group_id)?.description||undefined,groupName:r.group_name,model:r.model,inputMicros:r.input_rate,
+      cacheMicros:r.cache_rate,outputMicros:r.output_rate,multiplierBps:effectiveMultiplier(terms.get(r.group_id)?.bps??r.multiplier,discounts.get(r.model_id)),...(discounts.has(r.model_id)?{personal:true}:{}),
       maxContextTokens:r.max_context_tokens,maxOutputTokens:r.max_output_tokens,
       upstream:r.model===mockModel ? 'mock' : r.route_mode==='compatible' ? 'compatible' : 'openai',
       streaming:r.model===mockModel || r.streaming}));
@@ -102,7 +108,7 @@ export async function createKey(user: string, name: string, groupId: string, rpm
     if (!wallet.rowCount) throw new Fault(401,'session_required','请重新登录。');
     await requireKeySlot(tx,user);
     return tx.query<{id:string}>(`INSERT INTO gateway.api_keys (user_id,group_id,name,public_prefix,secret_digest,rpm_limit,spend_cap_micros,expires_at,allowed_ips)
-      SELECT $2,group_id,$3,$4,$5,$6,$7,$9::timestamptz,$10::inet[] FROM (${availableRateQuery} AND g.id=$8 LIMIT 1) available RETURNING id`,
+      SELECT $2,group_id,$3,$4,$5,$6,$7,$9::timestamptz,$10::inet[] FROM (${availableRateQuery} AND g.id=$8 AND EXISTS (SELECT 1 FROM gateway.group_terms($2) t WHERE t.group_id=g.id AND t.allowed) LIMIT 1) available RETURNING id`,
       [routeParameters(await channelCredentialRefs(tx)),user,name,prefix,await digest('api-key',secret),rpm,cap,groupId,policy.expiresAt,policy.allowedIps??[]]);
   });
   if (!rows[0]) throw new Fault(400,'invalid_group','请选择可用分组。');
@@ -211,7 +217,7 @@ async function findKey(header: string | null,source:string|null) {
 export async function models(header: string | null,source:string|null) {
   const key = await findKey(header,source);
   const { db } = await store();
-  const { rows } = await db.query<Rate>(availableRateQuery + ' AND g.id=$2',[routeParameters(await channelCredentialRefs()),key.group_id]);
+  const { rows } = await db.query<Rate>(availableRateQuery + ' AND g.id=$2 AND EXISTS (SELECT 1 FROM gateway.group_terms($3) t WHERE t.group_id=g.id AND t.allowed)',[routeParameters(await channelCredentialRefs()),key.group_id,key.user_id]);
   return { object:'list', data:rows.map(r => ({ id:r.model, object:'model', created:0,
     owned_by:r.model===mockModel ? 'opentoken-mock' : r.route_mode==='compatible' ? 'compatible' : 'openai' })) };
 }
@@ -254,8 +260,10 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
       throw new Fault(400,'stream_not_supported','当前模型只支持非流式调用。');
     }
     if (!quote.in_sync) throw new Fault(503,'seed_config_mismatch','兼容模型与种子费率不一致，请同步后再调用。');
+    const {rows:[terms]}=await tx.query('SELECT bps FROM gateway.group_terms($1) WHERE group_id=$2 AND allowed',[key.user_id,key.group_id]);
+    if(!terms)throw new Fault(403,'group_unavailable','此账号不能使用该分组。');
     const {rows:[personal]}=await tx.query('SELECT percent FROM gateway.personal_discounts WHERE user_id=$1 AND model_id=$2',[key.user_id,quote.model_id]);
-    quote.multiplier=effectiveMultiplier(quote.multiplier,personal?.percent);
+    quote.multiplier=effectiveMultiplier(terms.bps??quote.multiplier,personal?.percent);
     const assumedCached = BigInt(quote.cache_rate)>BigInt(quote.input_rate) ? quote.max_context_tokens : 0;
     const reserve = price(quote,quote.max_context_tokens,assumedCached,body.max_completion_tokens,quote.multiplier);
     if (BigInt(wallet.available) < reserve) throw new Fault(402,'insufficient_balance','可用余额不足以预留本次费用。');

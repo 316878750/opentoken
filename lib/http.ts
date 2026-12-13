@@ -2,6 +2,7 @@ import {directory,directoryChange,changeEntry} from './admin-directory';
 import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import * as z from 'zod';
+import { readPricing,writePricing,pricingInput } from './admin-pricing';
 import { readSettings, settingsChange, settingsPage, writeSettings, siteDisplay } from './admin-settings';
 import { adminAccess, hasRecentAdminAuth, recordLoginEvent, setRecentAdminAuth } from './admin';
 import { issueAdminRedeem, listAdminRedeem, voidAdminRedeem } from './admin-redeem';
@@ -97,8 +98,8 @@ async function jsonText(req: NextRequest,limit=16_384) {
   }
 }
 
-async function body(req:NextRequest) {
-  const text = await jsonText(req);
+async function body(req:NextRequest,limit?:number) {
+  const text = await jsonText(req,limit);
   try { return JSON.parse(text); }
   catch { throw new Fault(400,'invalid_json','请求体不是有效的 JSON。'); }
 }
@@ -205,6 +206,11 @@ export async function handle(req: NextRequest) {
     const user = await sessionUser(token);
     if (!user) throw new Fault(401,'session_required','请先登录。');
     if(route==='GET /api/security')return json(await securityStatus(user));
+    if (route==='GET /api/admin/pricing')return json(await readPricing(user));
+    if (route==='POST /api/admin/pricing'){
+      const saved=await writePricing(user,parse(pricingInput,await body(req,262144)),hasRecentAdminAuth(req,token));
+      return json(saved,200,saved.requestId);
+    }
     if (route==='GET /api/admin/settings') {
       const {before} = parse(settingsPage,Object.fromEntries(req.nextUrl.searchParams));
       return json(await readSettings(user,before));

@@ -25,6 +25,10 @@ async function checkDatabase() {
     has_table_privilege(to_regclass('gateway.channel_runtime_routes'),'SELECT') AND
     has_column_privilege(to_regclass('gateway.models'),'admin_managed','SELECT') AND
     has_column_privilege(to_regclass('gateway.channel_probes'),'cache_usage_verified','UPDATE') AND
+    has_function_privilege(to_regprocedure('gateway.group_terms(uuid)'),'EXECUTE') AND
+    has_function_privilege(to_regprocedure('gateway.pricing_admin(uuid)'),'EXECUTE') AND
+    has_function_privilege(to_regprocedure('gateway.pricing_publish(uuid,uuid,integer,jsonb,text,boolean)'),'EXECUTE') AND
+    has_function_privilege(to_regprocedure('gateway.pricing_environment(uuid,uuid,jsonb,boolean)'),'EXECUTE') AND
     has_function_privilege(to_regprocedure('gateway.can_manage_model(uuid)'),'EXECUTE') AND
     has_function_privilege(to_regprocedure('gateway.admin_write_model(uuid,uuid,text,jsonb,boolean,jsonb)'),'EXECUTE') AND
     has_function_privilege(to_regprocedure('gateway.account_access(uuid)'),'EXECUTE') AND

@@ -1499,6 +1499,35 @@ async function enableStripeFixture() {
   } finally { await database.exec('SET ROLE opentoken_app'); }
 }
 
+test('pricing settings atomically fill gaps and separate environmental quotes from retail rates',async()=>{
+  await changeAdminRole(owner,'system_admin','initial_setup');
+  const login=await request('/api/session/login',loginPayload('owner@example.test'));
+  const sessionOverride=login.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
+  const read=async()=>(await request('/api/admin/pricing',{sessionOverride})).data;
+  const page=await read();
+  const post=rates=>request('/api/admin/pricing',{sessionOverride,method:'POST',body:{rates,expectedVersion:page.version,reason:'compare supplier prices'}});
+  const model='pricing-fill';
+  const created=await request('/api/admin/models/create',{sessionOverride,method:'POST',body:{code:model,maxContextTokens:8192,maxOutputTokens:128}});
+  assert.equal(created.status,201);
+  const rates=async code=>(await read()).models.find(m=>m.code===code).rates;
+  assert.equal((await rates(model)).length,0);
+  const edit={model,group:'pilot',expectedRateId:null,environment:false,inputUsd:'2',cachedUsd:'0.04',outputUsd:'8',multiplierBps:10000};
+  const env={...edit,model:'value-chat',group:'value',environment:true,expectedRateId:(await rates('value-chat')).find(r=>!r.closedAt).id};
+  assert.equal((await post([edit,{...env,expectedRateId:crypto.randomUUID()}])).status,409);
+  assert.equal((await rates(model)).length,0);
+  assert.equal((await post([edit,env])).status,200);
+  assert.equal((await rates(model))[0].cacheMicros,'40000');
+  assert.equal((await post([env])).status,409);
+  const catalog=async()=>(await request('/api/catalog',{sessionOverride})).data.rates.find(r=>r.model==='value-chat');
+  assert.equal((await catalog()).inputMicros,'2000000');
+  assert.equal((await read()).quotes.find(q=>q.model==='value-chat').inputMicros,'300000');
+  await withDatabaseOwner(()=>seed(admin,'owner@example.test',resolveLiveUpstreams(upstreamEnv)));
+  assert.equal((await catalog()).inputMicros,'2000000');
+  assert.equal((await post([{...env,expectedRateId:(await rates('value-chat')).find(r=>!r.closedAt).id,
+    inputUsd:'0.30',cachedUsd:'0.06',outputUsd:'0.90',multiplierBps:9000}])).status,200);
+  assert.equal((await catalog()).inputMicros,'300000');
+});
+
 test('managed channel lifecycle preserves one route and the billing snapshot', async () => {
   await changeAdminRole(owner,'system_admin','initial_setup');
   await changeAdminRole(staff,'operator');
@@ -2593,4 +2622,70 @@ test('personal discount snapshot and directory edits stay isolated from other us
   const audit=await read('/api/admin/operation-logs?action=model.discount');
   assert.equal(audit.status,200);
   assert.ok(audit.data.items.filter(r=>r.targetId===id).length>=3);
+});
+test('pricing settings enforce group access, precedence and billing snapshots',async()=>{
+  await changeAdminRole(owner,'system_admin','initial_setup');
+  await changeAdminRole(staff,'operator');
+  const id=crypto.randomUUID(),email='pricing-user@example.test';
+  identities.set(email,id);
+  await withDatabaseOwner(async()=>{
+    await database.query('INSERT INTO auth.users(id,email,email_confirmed_at) VALUES ($1,$2,now())',[id,email]);
+    await seed(admin,email,resolveLiveUpstreams(upstreamEnv));
+  });
+  const sessions=await Promise.all(['owner@example.test','staff@example.test',email].map(name=>request('/api/session/login',loginPayload(name))));
+  const [root,op,user]=sessions.map(l=>l.headers.getSetCookie().map(c=>c.split(';')[0]).join('; '));
+  const read=(url,sessionOverride=root)=>request(url,{sessionOverride});
+  const endpoint='/api/admin/pricing';
+  const initial=(await read(endpoint)).data;
+  assert.equal((await read(endpoint,user)).status,403);
+  const post=(policy,expectedVersion,sessionOverride=root)=>request(endpoint,{sessionOverride,method:'POST',
+    body:{expectedVersion,policy,reason:'group pricing review'}});
+  const v=initial.version;
+  const policy={auto:true,groups:[{group:'pilot',bps:5000,description:'group demo',priority:1,selectable:true}],
+    members:[{id,group:'pilot'}],rules:[],tools:[{tool:'search',prefix:'',usd:'1'}]};
+  assert.equal((await post(policy,v,op)).status,403);
+  assert.equal((await post({...policy,members:[...policy.members,...policy.members]},v)).status,400);
+  assert.equal((await post(policy,v)).status,200);
+  assert.equal((await post(policy,v)).status,409);
+  assert.deepEqual((await read(endpoint,op)).data.policy.members,[]);
+  assert.deepEqual((await read(endpoint)).data.policy.tools,policy.tools);
+  const rate=async session=>(await read('/api/catalog',session)).data.rates.find(r=>r.model==='mock-text'&&r.groupName==='试点分组');
+  const first=await rate(user);
+  assert.equal(first.multiplierBps,5000);
+  assert.equal(first.groupDescription,'group demo');
+  const createKey=()=>request('/api/keys',{method:'POST',sessionOverride:user,body:{name:'pricing',groupId:first.groupId,rpm:20}});
+  const key=await createKey();
+  assert.equal(key.status,201);
+  const run=()=>request('/v1/chat/completions',{method:'POST',session:false,token:key.data.secret,
+    body:{model:'mock-text',messages:[{role:'user',content:'A local demo'}],max_completion_tokens:128}});
+  const call=run();
+  let hold;
+  for(let i=0;i<50&&!hold;i++){
+    hold=(await read('/api/usage?status=dispatched',user)).data.items[0];if(!hold)await sleep(45);
+  }
+  assert.equal(hold.reservedMicros,'1000000');
+  const rule={from:'pilot',to:'pilot',allowed:true,bps:2500};
+  assert.equal((await post({...policy,rules:[rule]},v+1)).status,200);
+  assert.equal((await call).status,200);
+  const bill=async requestId=>(await read('/api/usage?request_id='+requestId,user)).data.items[0];
+  const prior=await bill(hold.id);
+  assert.deepEqual([prior.chargedMicros,prior.releasedMicros,prior.ledgerDeltaMicros],['375000','625000','-375000']);
+  assert.equal((await rate(user)).multiplierBps,2500);
+  assert.equal((await rate(root)).multiplierBps,5000);
+  const second=await bill((await run()).data.id);
+  assert.deepEqual([second.reservedMicros,second.chargedMicros,second.releasedMicros,second.ledgerDeltaMicros],
+    ['500000','187500','312500','-187500']);
+  const discount=await request('/api/admin/directory',{method:'POST',sessionOverride:root,
+    body:{kind:'discount',name:'mock-text',target:id,body:{percent:40},expected:null}});
+  assert.equal(discount.status,200);
+  assert.equal((await rate(user)).multiplierBps,4000);
+  assert.equal((await post({...policy,rules:[{...rule,allowed:false}]},v+2)).status,200);
+  assert.equal(await rate(user),undefined);
+  assert.equal((await createKey()).status,400);
+  assert.equal((await run()).status,403);
+  assert.equal((await read('/api/usage',user)).data.items.length,2);
+  assert.equal((await post(initial.policy,v+3)).status,200);
+  const logs=await read('/api/admin/operation-logs?action=pricing.publish');
+  assert.equal(logs.data.items.length,4);
+  assert.ok(!JSON.stringify(logs.data).includes(id));
 });

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type {PoolClient} from 'pg';
 import * as z from 'zod';
 import { adminRole } from './admin';
 import { channelCredentials, type ChannelCredential } from './channel-credentials';
@@ -85,16 +86,15 @@ const errors:Record<string,[number,string]> = {
   invalid_request:[400,'请检查输入。模型输入价和输出价至少有一项大于零。'],
 };
 
-export async function writeAdminModel(userId:string,{action,payload}:ModelAdminAction,recent:boolean) {
-  const requestId = randomUUID();
-  const registry = await channelCredentials();
+export async function writeAdminModel(userId:string,{action,payload}:ModelAdminAction,recent:boolean,tx?:PoolClient,requestId=randomUUID()) {
+  const registry = await channelCredentials(tx);
   const providers = resolveLiveUpstreams();
   const configured = [...registry,...providers];
   if (configured.some(item=>item.apiKey && Object.values(payload).some(value=>typeof value==='string' && value.includes(item.apiKey)))) {
     throw new Fault(400,'model_secret_in_text','请勿在模型信息或变更原因中填入密钥。');
   }
   const submitted = action==='create' ? {...payload,reserved:providers.some(item=>item.alias===payload.code)} : payload;
-  const {rows:[{result}]} = await store().db.query<{result:{id:string|null;denied:string|null}}>(
+  const {rows:[{result}]} = await (tx??store().db).query<{result:{id:string|null;denied:string|null}}>(
     'SELECT gateway.admin_write_model($1,$2,$3,$4,$5,$6) AS result',
     [userId,requestId,action,JSON.stringify(submitted),recent,JSON.stringify(availableCredentials(registry))]);
   if (result.denied) {

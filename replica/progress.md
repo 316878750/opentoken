@@ -1,5 +1,17 @@
 # OpenToken 开发进度表
 
+**2026 年 12 月 13 日 · 全站 UI 优化已在隔离环境验证，尚未发布到 Render。** 8.3 继续暂停。[界面规范](design/components.md) · [功能矩阵](features.csv)
+
+| 区域 | 本地验收 |
+| --- | --- |
+| 模型广场 | 用三项演示数据核对分类、卡片与列表、两款模型对比、价格上限、无结果重置和登录带入选型 |
+| 用户控制台 | 七个页面使用统一导航，核对余额、手机菜单、密钥弹窗和主题刷新后保留 |
+| 管理员后台 | 九个页面适配统一主题，检查用户列表、注册时间、操作列和添加用户面板 |
+
+生产构建和 98 项回归通过。Chrome 验收覆盖 320、390、768 和 1360 像素宽度。对照依据为既有 REA 记录和上次管理员界面走查，本次未能实时读取参考站。演示模型未连接真实上游。本次未修改正式库、渠道、计费或支付开关。
+
+## 当前正式试点
+
 **2026 年 12 月 13 日 · 管理员工作台已上线 Render 正式试点，8.3 继续暂停。** [参考站操作对照与渠道手册](admin-workflows.md) · [功能矩阵](features.csv)
 
 [发布提交 9e36089](https://github.com/316878750/opentoken/commit/9e36089da05ca602590524f2d68e08d70232a50f) · [模型管理](https://opentoken-pilot.onrender.com/admin/models) · [用户管理](https://opentoken-pilot.onrender.com/admin/users) · [模型折扣](https://opentoken-pilot.onrender.com/admin/model-discount) · [渠道管理](https://opentoken-pilot.onrender.com/admin/channels)

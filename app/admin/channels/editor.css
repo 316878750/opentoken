@@ -1,39 +1,39 @@
-.admin-shell .admin-drawer:has(.channel-create) {width:min(590px,100%);margin:0 auto 0 0;background:#f7f8fa}
+.admin-shell .admin-drawer:has(.channel-create) {width:min(590px,100%);margin:0 auto 0 0;background:var(--zc-color-subtle)}
 .admin-shell .admin-drawer:has(.channel-create.wide) {width:min(1080px,100%)}
 .admin-shell .admin-drawer:has(.channel-create)>header {gap:10px;padding:15px 20px;justify-content:flex-start}
-.admin-shell .drawer-badge {color:#0064c9;background:#e8f4ff;padding:3px 8px;font-size:12px;border-radius:5px}
-.admin-shell .admin-drawer>header button.paste-config {font-size:13px;margin-left:auto;color:#075eb3}
+.admin-shell .drawer-badge {color:var(--zc-color-accent);background:var(--zc-color-tint);padding:3px 8px;font-size:12px;border-radius:5px}
+.admin-shell .admin-drawer>header button.paste-config {font-size:13px;margin-left:auto;color:var(--zc-color-accent)}
 .admin-shell .channel-columns {display:grid;grid-template-columns:minmax(0,1fr);padding:16px;gap:14px}
-.admin-shell .channel-columns>fieldset {margin:0;padding:20px;min-width:0;background:white;border-color:#eaedf1;display:flex;flex-direction:column;gap:16px}
+.admin-shell .channel-columns>fieldset {margin:0;padding:20px;min-width:0;background:var(--zc-color-surface);border-color:var(--zc-color-border);display:flex;flex-direction:column;gap:16px}
 .admin-shell .channel-create :is(label,b,small) {display:block;margin:0;font-weight:500}
-.admin-shell .channel-create b:after {content:' *';color:#cf3030}
-.admin-shell .channel-create small {font-size:12px;color:#687180;line-height:1.6;margin-top:4px;font-weight:400}
+.admin-shell .channel-create b:after {content:' *';color:var(--zc-color-danger)}
+.admin-shell .channel-create small {font-size:12px;color:var(--zc-color-text-muted);line-height:1.6;margin-top:4px;font-weight:400}
 .admin-shell .channel-create label:has(input[type=checkbox]) {display:flex}
-.admin-shell .channel-create input[role=switch] {appearance:none;width:32px;height:18px;border-radius:20px;background:#b7bdc6;padding:2px;cursor:pointer}
-.admin-shell .channel-create input[role=switch]:checked {background:#0071db}
+.admin-shell .channel-create input[role=switch] {appearance:none;width:32px;height:18px;border-radius:20px;background:var(--zc-color-border-input);padding:2px;cursor:pointer}
+.admin-shell .channel-create input[role=switch]:checked {background:var(--zc-color-accent)}
 .admin-shell .channel-create input[role=switch]:before {content:'';display:block;background:white;width:14px;height:14px;border-radius:50%}
 .admin-shell .channel-create input[role=switch]:checked:before {transform:translateX(14px)}
 .admin-shell .channel-create :is(input:not([type=checkbox]),select,textarea) {margin-top:6px;min-width:0;min-height:35px}
 .admin-shell .channel-create :is(.line,.core-heading,footer,.tag-input) {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.admin-shell .core-heading {padding-bottom:14px;border-bottom:1px solid #edf0f4}
-.admin-shell .core-heading svg {color:#076ace}
+.admin-shell .core-heading {padding-bottom:14px;border-bottom:1px solid var(--zc-color-border)}
+.admin-shell .core-heading svg {color:var(--zc-color-accent)}
 .admin-shell .core-heading :is(h2,small) {margin:0}
 .admin-shell .channel-create .line input:not([type=checkbox]),.admin-shell .channel-create .tag-input input {flex:1;width:0;margin:0}
 .admin-shell .channel-create input[type=checkbox] {flex:none}
 .admin-shell .channel-create .line {margin-block:4px}
-.admin-shell .channel-create .link {background:none;color:#0064c9;padding-inline:4px}
+.admin-shell .channel-create .link {background:none;color:var(--zc-color-accent);padding-inline:4px}
 .admin-shell .channel-create .line b+label,.admin-shell .channel-create .line .link:last-child {margin-left:auto}
 .admin-shell .channel-create .line:first-child b~label+.link {margin-left:0}
-.admin-shell .channel-create .map-box {background:#f8f9fa;border:1px dashed #d9dee5;padding:14px 8px;text-align:center;border-radius:6px}
-.admin-shell .channel-create button[aria-pressed=true],.admin-shell .tag-input button,.admin-shell .tag-picker [aria-selected=true] {background:#e5f2ff;color:#0062bf}
+.admin-shell .channel-create .map-box {background:var(--zc-color-subtle);border:1px dashed var(--zc-color-border-input);padding:14px 8px;text-align:center;border-radius:6px}
+.admin-shell .channel-create button[aria-pressed=true],.admin-shell .tag-input button,.admin-shell .tag-picker [aria-selected=true] {background:var(--zc-color-tint);color:var(--zc-color-accent)}
 .admin-shell .tag-picker {position:relative;margin-top:6px}
-.admin-shell .channel-create .tag-input {background:#f3f4f5;gap:5px;padding:3px 6px;border-radius:6px}
+.admin-shell .channel-create .tag-input {background:var(--zc-color-subtle);gap:5px;padding:3px 6px;border-radius:6px}
 .admin-shell .channel-create .tag-input input {min-width:96px;min-height:30px;padding:3px;outline:0;background:none;border:0}
-.admin-shell .channel-create .tag-input:focus-within {outline:1px solid #4098ee}
+.admin-shell .channel-create .tag-input:focus-within {outline:1px solid var(--zc-color-focus)}
 .admin-shell .tag-input button {min-height:24px;padding:2px 6px;overflow-wrap:anywhere;max-width:100%;white-space:normal}
-.admin-shell .tag-picker [role=listbox] {position:absolute;top:100%;left:0;right:0;z-index:2;background:white;box-shadow:0 4px 20px #152b4a24;max-height:180px;overflow:auto;padding:5px}
-.admin-shell .tag-picker [role=option] {width:100%;text-align:left;display:block;background:white;white-space:normal;overflow-wrap:anywhere}
-.admin-shell .channel-create footer {position:sticky;bottom:0;z-index:3;border-top:1px solid #e4e7eb;background:white;justify-content:flex-end;padding:12px 20px max(12px,env(safe-area-inset-bottom))}
+.admin-shell .tag-picker [role=listbox] {position:absolute;top:100%;left:0;right:0;z-index:2;background:var(--zc-color-surface);box-shadow:0 4px 20px #152b4a24;max-height:180px;overflow:auto;padding:5px}
+.admin-shell .tag-picker [role=option] {width:100%;text-align:left;display:block;background:var(--zc-color-surface);white-space:normal;overflow-wrap:anywhere}
+.admin-shell .channel-create footer {position:sticky;bottom:0;z-index:3;border-top:1px solid var(--zc-color-border);background:var(--zc-color-surface);justify-content:flex-end;padding:12px 20px max(12px,env(safe-area-inset-bottom))}
 .admin-shell .channel-create footer small {margin:0 auto 0 0}
 .admin-shell .channel-create footer p {width:100%;margin:0}
 @media(min-width:850px){.admin-shell .wide .channel-columns {grid-template-columns:minmax(0,1.12fr) minmax(0,1fr)}

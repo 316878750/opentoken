@@ -1,5 +1,6 @@
 'use client';
 
+import {ThemeSwitch,Glyph} from './workbench';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { CallBucket, DashboardTrend, TrendGranularity, UsageDay } from '@/lib/reports';
 import { catalogPrice, guidePath, helpPath, pricingPath, type CatalogSelection } from '@/lib/catalog-display';
@@ -117,7 +118,7 @@ export function Login({selection,pricingModel}:{selection?:CatalogSelection;pric
       if(!result.ok)throw new Error('login incomplete');
       const destination = new URLSearchParams(location.search).get('redirect');
       const destinations = ['/dashboard','/pricing','/keys','/usage','/redeem','/help','/admin','/admin/channels','/admin/models',
-        '/admin/users','/admin/settings','/admin/login-logs','/admin/operation-logs','/security'];
+        '/admin/users','/admin/model-discount','/admin/invoices','/admin/settings','/admin/login-logs','/admin/operation-logs','/security'];
       location.replace(destination==='/pricing' && pricingModel ? pricingPath(pricingModel) : destination==='/help' && selection ? helpPath(selection) : destination==='/keys' && selection ? guidePath(selection) :
         destination && destinations.includes(destination) ? destination : '/dashboard');
     } catch (error) {
@@ -126,7 +127,7 @@ export function Login({selection,pricingModel}:{selection?:CatalogSelection;pric
     }
   }
   return <main className="login"><form className="panel" action="/api/session/login" method="post" onSubmit={submit}>
-    <span className="brand">OpenToken</span><Heading title="登录控制台" description="使用受邀账号登录，创建 API 密钥并查看每笔调用费用。" />
+    <div className="login-brand"><a className="brand" href="/">OpenToken</a><ThemeSwitch/></div><Heading title="登录控制台" description="使用受邀账号登录，创建 API 密钥并查看每笔调用费用。" />
     <label>邮箱<input type="email" name="email" autoComplete="username" readOnly={challenge} required /></label>
     <label hidden={challenge}>密码<input type="password" name="password" autoComplete="current-password" readOnly={challenge} required /></label>
     {challenge && <><label key={recovery?'recovery':'code'}>{recovery?'一次性恢复码':'验证器验证码'}
@@ -231,12 +232,12 @@ function UsageTrend({tz}:{tz:string}) {
 
 export function Dashboard({tz}:{tz:string}) {
   const {data,error,refresh} = useData<Wallet>('/api/dashboard?tz='+encodeURIComponent(tz),1200);
-  return <><Heading title="概览" description="核对可用额度、预占和已结算费用。" />
+  return <><div className="dashboard-heading"><Heading title="概览" description="核对可用额度、预占和已结算费用。" />
     <div className="actions"><a className="action primary" href="/keys">管理密钥</a><a className="action" href="/usage">查看使用记录</a>
       <a className="action" href="/redeem">兑换额度</a>
-      <button type="button" onClick={refresh}>刷新余额和汇总</button></div>
+      <button type="button" onClick={refresh}><Glyph path="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/>刷新余额和汇总</button></div></div>
     <ErrorNote error={error} />
-    {data ? <><section className="panel wallet-summary" aria-labelledby="wallet-title"><h2 id="wallet-title">余额</h2>
+    {data ? <><section className="panel wallet-summary" aria-labelledby="wallet-title"><div className="wallet-heading"><h2 id="wallet-title">余额</h2><small className="muted">更新于 {new Date(data.asOf).toLocaleTimeString('zh-CN',{timeZone:tz})}</small></div>
       <dl className="metrics">
         <div><dt>可用余额</dt><dd data-testid="available">{money(data.availableMicros)}</dd></div>
         <div><dt>账面余额</dt><dd data-testid="balance">{money(data.balanceMicros)}</dd></div>
@@ -244,7 +245,6 @@ export function Dashboard({tz}:{tz:string}) {
         {data.refundHeldMicros && data.refundHeldMicros!=='0' && <div><dt>退款冻结</dt><dd>{money(data.refundHeldMicros)}</dd></div>}
       </dl>
       <p className="muted">{data.heldMicros!=='0' ? '预占额度暂留给处理中或待核对的请求。' : '当前没有预占额度。'}</p>
-      <small className="muted">更新于 {new Date(data.asOf).toLocaleTimeString('zh-CN',{timeZone:tz})}</small>
       {data.reviewCount>0 && <p><a href="/usage?status=review">查看 {data.reviewCount} 笔待核对请求</a></p>}
     </section>
     {data.requests===0 && <section className="panel first-call" aria-labelledby="first-call-title">

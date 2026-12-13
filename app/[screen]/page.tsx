@@ -5,12 +5,21 @@ import { adminRole } from '@/lib/admin';
 import { sessionCookie, sessionUser } from '@/lib/session';
 import { Dashboard, IntegrationHelp, Keys, Login, Pricing, Redeem, Usage } from '../console';
 import { guidePath, helpPath, pricingPath } from '@/lib/catalog-display';
-import { NavigationMenu } from '../navigation-menu';
+import { Glyph, Workbench } from '../workbench';
 import {AccountSecurity} from '../account-security';
 
 const screens = ['dashboard','pricing','keys','usage','redeem','help','security'] as const;
 const labels = ['概览','模型价格','API 密钥','使用记录','兑换与流水','接入帮助','账号安全'];
 
+const icons=[
+  'M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z',
+  'M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5',
+  'M11 13a6 6 0 1 1 2 2L7 21H3v-4zM17 7h.1',
+  'M3 20h18M5 16V9m7 7V3m7 13v-5',
+  'M20 7H4a1 1 0 0 1 0-3h13v3M3 6v13a1 1 0 0 0 1 1h16V7m0 4h-6v5h6',
+  'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+  'M12 2l8 3v7q0 5-8 10-8-5-8-10V5zM8 12l3 3 5-6'
+];
 export default async function Screen({ params,searchParams }: {
   params:Promise<{screen:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
 }) {
@@ -30,18 +39,10 @@ export default async function Screen({ params,searchParams }: {
   if (screen === 'login') return user ? redirect(pricing?(pricingModel?pricingPath(pricingModel):'/pricing'):help?(selection?helpPath(selection):'/help'):selection?guidePath(selection):'/dashboard') : <Login selection={selection} pricingModel={pricingModel}/>;
   if (!user) redirect('/login?redirect=/' + screen+(pricingModel?'&'+new URLSearchParams({model:pricingModel}):selection?'&'+new URLSearchParams(selection):''));
   const [role,display] = await Promise.all([adminRole(user),siteDisplay()]);
-  return <div className="shell">
-    <aside>
-      <a className="brand" href="/" aria-label="OpenToken 大模型广场">OpenToken</a>
-      <span className="badge">试点控制台</span>
-      <NavigationMenu><nav aria-label="控制台">
-        {screens.map((item,i) => <a key={item} href={'/'+item} aria-current={item===screen ? 'page' : undefined}>{labels[i]}</a>)}
-        {role && <a href="/admin">管理员后台</a>}
-      </nav></NavigationMenu>
-    </aside>
-    <main>
-      <header className="top"><span>模型接入控制台</span><form action="/logout" method="post"><button>退出登录</button></form></header>
-      <div className="workspace">
+  return <Workbench nav={<nav aria-label="控制台">
+        {screens.map((item,i) => <a key={item} href={'/'+item} title={labels[i]} aria-label={labels[i]} aria-current={item===screen ? 'page' : undefined}><Glyph path={icons[i]}/><span>{labels[i]}</span></a>)}
+        {role && <a className="console-return" href="/admin" title="管理员后台" aria-label="管理员后台"><Glyph path="M4 20v-9m0-5V4m8 16v-3m0-5V4m8 16v-9m0-5V4M2 7h4v4H2zm8 6h4v4h-4zm8-6h4v4h-4z"/><span>管理员后台</span></a>}
+      </nav>}>
         {display.announcement && <section className="panel" aria-label="站点公告">{display.announcement}</section>}
         {display.supportUrl && <a href={display.supportUrl} rel="noreferrer">联系支持</a>}
         {screen==='dashboard' && <Dashboard tz={display.timeZone} />}
@@ -51,7 +52,5 @@ export default async function Screen({ params,searchParams }: {
         {screen==='redeem' && <Redeem tz={display.timeZone} />}
         {screen==='help' && <IntegrationHelp selection={selection}/>}
         {screen==='security' && <AccountSecurity/>}
-      </div>
-    </main>
-  </div>;
+  </Workbench>;
 }

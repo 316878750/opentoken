@@ -218,5 +218,35 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
       if(!path || path==='users' || path.endsWith('-logs'))await drawer.waitFor();
       await checkLayout(path);
     }
+    await page.goto(base+'/');
+    await page.locator('.market-card').first().waitFor();
+    await checkLayout('public cards');
+    await button('列表视图').click();
+    await page.locator('[data-view=list]').waitFor();
+    await button('模拟模型').click();
+    const cards=page.locator('.market-card');
+    await cards.filter({hasText:'mock-text'}).waitFor();
+    assert.equal(await cards.count(),1);
+    await button('加入对比',cards).click();
+    await button('重置').click();
+    await button('卡片视图').click();
+    await page.getByLabel('已选模型',{exact:true}).waitFor();
+    await checkLayout('retained comparison');
+    await button('切换至石墨模式').click();
+    await page.goto(base+'/dashboard');
+    await page.getByTestId('available').waitFor();
+    assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+    await checkLayout('user dashboard');
+    if(mobile)await button('菜单').click();
+    else {
+      await button('收起侧边栏').click();
+      await page.reload();
+      await button('展开侧边栏').click();
+    }
+    await page.getByRole('navigation',{name:'控制台',exact:true}).getByRole('link',{name:'管理员后台'}).click();
+    await button('签发兑换码').waitFor();
+    await button('切换至浅色模式').click();
+    await page.reload();
+    assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
   } finally {await browser.close();}
 }

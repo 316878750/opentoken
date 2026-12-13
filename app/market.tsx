@@ -1,6 +1,7 @@
 'use client';
 
 import {useEffect,useState} from 'react';
+import {Glyph,SiteBar} from './workbench';
 import {useRouter} from 'next/navigation';
 import {maxPriceMicros,pricedModels,priceFields,priceLabels,type MarketModel,type PriceField} from '@/lib/market-catalog';
 import {catalogPrice,pricingPath} from '@/lib/catalog-display';
@@ -9,6 +10,17 @@ const emptyLimits={input:'',cached:'',output:''};
 function priceText(range:MarketModel[PriceField]){
   const low=catalogPrice(range.low,10000);
   return range.high===range.low?low:low+' – '+catalogPrice(range.high,10000);
+}
+
+function ModelMark({model}:{model:MarketModel}){
+  const id=Array.from(model.model).reduce((n,c)=>n+c.codePointAt(0)!,0);
+  const paths=[
+    'M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5',
+    'M4 12q8-20 16 0T4 12m8-8q20 8 0 16T12 4',
+    'M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5m-9 5v10M7 5l9 5',
+    'M2 13h4l3-9 5 16 3-9 2 2h3'
+  ];
+  return <span className="model-mark" data-tone={model.mock?'mock':id%3}><Glyph path={paths[model.mock?3:id%3]}/></span>;
 }
 
 function ContextWindows({models}: {models: MarketModel[]}) {
@@ -51,6 +63,8 @@ function Comparison({models,remove}:{models:MarketModel[];remove:(id:string)=>vo
 export function Market({models}:{models:MarketModel[]|null}) {
   const router=useRouter();
   const [query,setQuery]=useState('');
+  const [view,setView]=useState<'grid'|'list'>('grid');
+  const [category,setCategory]=useState<'全部'|'API 模型'|'模拟模型'>('全部');
   const [streaming,setStreaming]=useState(false);
   const [copyNotice,setCopyNotice]=useState('');
   const [limits,setLimits]=useState(emptyLimits);
@@ -82,11 +96,11 @@ export function Market({models}:{models:MarketModel[]|null}) {
   },[models,ids]);
   const selected=ids.flatMap(id=>models?.find(m=>m.model===id)??[]);
   const [field,direction]=sort.split('-');
-  const matches=models?.filter(r=>[r.model,r.display?.tags,r.display?.vendor,r.display?.description].join(' ').toLowerCase().includes(query.trim().toLowerCase()) && (!streaming || r.streaming))??[];
+  const matches=models?.filter(r=>(category==='全部'||r.mock===(category==='模拟模型'))&&[r.model,r.display?.tags,r.display?.vendor,r.display?.description].join(' ').toLowerCase().includes(query.trim().toLowerCase()) && (!streaming || r.streaming))??[];
   const shown=pricedModels(matches,limits,priceFields.find(f=>f===field)??'',direction==='desc');
   const invalid=priceFields.some(f=>maxPriceMicros(limits[f])===undefined);
   const activeFilterCount=Number(streaming)+priceFields.filter(f=>limits[f].trim()!=='').length;
-  function clearFilters(){setQuery('');setStreaming(false);setLimits(emptyLimits);setSort('');}
+  function clearFilters(){setCategory('全部');setQuery('');setStreaming(false);setLimits(emptyLimits);setSort('');}
   function toggle(id:string){
     setSelectionNotice('');
     setIds(current=>current.includes(id)?current.filter(item=>item!==id):current.length<3?[...current,id]:current);
@@ -96,13 +110,15 @@ export function Market({models}:{models:MarketModel[]|null}) {
     catch{setCopyNotice('请选中模型 ID 后手动复制。');}
   }
   return <div className="market">
-    <header className="market-header"><a href="/" className="brand market-brand">OpenToken</a><a className="console-entry" href="/dashboard">进入控制台 <span aria-hidden="true">↗</span></a></header>
+    <SiteBar area="market"/>
     <main className="market-main">
       <div className="market-intro"><div><h1>大模型广场</h1><p>比较模型能力与标准价格。登录后可查看分组报价并获取调用示例。</p></div>
         {models && <ContextWindows models={models}/>}</div>
       <section aria-label="公开模型目录">
         <div className="market-layout">
-        <div className="market-tools"><label>搜索模型<input type="search" placeholder="输入模型名称或 ID" value={query} onChange={e=>setQuery(e.target.value)}/></label>
+        <div className="market-tools">
+          <div className="tool-heading"><strong>筛选条件</strong><button type="button" onClick={clearFilters}>重置</button></div>
+          <label className="model-search"><span>搜索模型</span><Glyph path="M16 10a6 6 0 1 1-12 0 6 6 0 1 1 12 0m-2 5 6 6"/><input type="search" placeholder="模型名称、ID 或供应商" value={query} onChange={e=>setQuery(e.target.value)}/></label>
         <details className="market-filters" open={filtersOpen} onToggle={event=>setFiltersOpen(event.currentTarget.open)}>
           <summary>筛选模型{activeFilterCount>0 && <span> · 已选 {activeFilterCount} 项</span>}</summary>
           <label className="check"><input type="checkbox" checked={streaming} onChange={e=>setStreaming(e.target.checked)}/>支持流式</label>
@@ -113,7 +129,16 @@ export function Market({models}:{models:MarketModel[]|null}) {
           </div>{invalid && <p role="alert">请输入非负金额，最多六位小数。</p>}
         </fieldset></details></div>
         <div className="market-results">
-        <div className="market-summary"><div><strong>{models===null?'模型目录':shown.length+' 个模型'}</strong><span>标准价格 · 美元 / 百万 Token</span></div>
+        <div className="category-row">
+            <div className="model-categories" role="group" aria-label="模型类型">
+              {(['全部','API 模型','模拟模型'] as const).map(c=><button key={c} aria-pressed={category===c} onClick={()=>setCategory(c)}>{c}</button>)}
+            </div>
+            <div className="view-modes" role="group" aria-label="切换展示方式">
+              <button aria-label="卡片视图" title="卡片视图" onClick={()=>setView('grid')} aria-pressed={view==='grid'}><Glyph path="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></button>
+              <button aria-label="列表视图" title="列表视图" onClick={()=>setView('list')} aria-pressed={view==='list'}><Glyph path="M3 5h1m4 0h13M3 12h1m4 0h13M3 19h1m4 0h13"/></button>
+            </div>
+          </div>
+          <div className="market-summary"><div><strong>{models===null?'模型目录':shown.length+' 个模型'}</strong><span>标准价格 · 美元 / 百万 Token</span></div>
             <label>排序<select value={sort} onChange={e=>setSort(e.target.value)}><option value="">默认顺序</option>
               {priceFields.map(f=><optgroup label={priceLabels[f]} key={f}><option value={f+'-asc'}>{priceLabels[f]}价从低到高</option><option value={f+'-desc'}>{priceLabels[f]}价从高到低</option></optgroup>)}</select></label>
           </div>
@@ -122,9 +147,10 @@ export function Market({models}:{models:MarketModel[]|null}) {
         {models===null?<p role="alert">模型目录暂时无法读取。 <button onClick={()=>router.refresh()}>重试</button></p>:
           <>
             {!shown.length?<p className="panel">{models.length?'没有符合条件的模型。':'暂无已上架的可用模型。'} {models.length>0 && <button onClick={clearFilters}>清除筛选</button>}</p>:
-            <div className="market-grid">{shown.map(r=><article className="market-card" key={r.model}>
-              <div className="model-identity"><div className="market-cap"><span>{r.mock?'模拟模型':'API 模型'}</span><span>{r.streaming?'支持流式':'非流式'}</span></div>
-              <h2>{r.model}</h2>
+            <div className="market-grid" data-view={view}>{shown.map(r=><article className="market-card" key={r.model}>
+              <div className="model-identity"><div className="model-title"><ModelMark model={r}/><h2>{r.model}</h2></div>
+              <div className="market-cap"><span>{r.mock?'模拟模型':'API 模型'}</span><span data-stream={r.streaming}>{r.streaming?'支持流式':'非流式'}</span></div>
+
               {r.display&&<><p className="market-limits">{[r.display.vendor,r.display.tags,r.display.offer].filter(Boolean).join(' · ')}</p>
                 {r.display.description&&<p>{r.display.description}</p>}
                 <details><summary>模型资料</summary>
@@ -133,7 +159,7 @@ export function Market({models}:{models:MarketModel[]|null}) {
                 </details></>}
               <p className="market-limits">上下文 {r.maxContextTokens.toLocaleString('zh-CN')} · 最大输出 {r.maxOutputTokens.toLocaleString('zh-CN')} Token</p>
               </div><dl>{priceFields.map(f=><div key={f}><dt>{priceLabels[f]}</dt><dd>{priceText(r[f])}</dd></div>)}</dl>
-              <div className="model-actions"><button className="market-copy" onClick={()=>copy(r.model)} aria-label={'复制 '+r.model+' 的模型 ID'}>复制 ID</button>
+              <div className="model-actions"><button className="market-copy" onClick={()=>copy(r.model)} aria-label={'复制 '+r.model+' 的模型 ID'} title="复制模型 ID"><Glyph path="M8 8h12v13H8zM15 5V3H4v13h1"/></button>
               <button className="market-compare-button" aria-pressed={ids.includes(r.model)} disabled={!ids.includes(r.model)&&selected.length>=3} onClick={()=>toggle(r.model)}>{ids.includes(r.model)?'已加入对比':'加入对比'}</button>
               <a className="market-link" href={pricingPath(r.model)}>查看分组报价与接入 <span aria-hidden="true">→</span></a></div>
             </article>)}</div>}

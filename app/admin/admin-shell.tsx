@@ -1,8 +1,8 @@
 'use client';
 
-import { useState,type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import type { AdminRole } from '@/lib/admin';
-import { NavigationMenu } from '../navigation-menu';
+import { Workbench } from '../workbench';
 import './admin.css';
 
 const modules = [
@@ -21,29 +21,15 @@ const roleNames = {system_admin:'系统管理员',operator:'运营人员',audito
 export function AdminShell({role,path,children}:{
   role:AdminRole;path:typeof modules[number][0];children:ReactNode;
 }) {
-  const [collapsed,setCollapsed]=useState(false);
   const visible = modules.filter(([href])=>{
     if (href==='/admin' || href==='/admin/operation-logs') return true;
     if (href==='/admin/invoices') return role==='system_admin';
     return href==='/admin/login-logs' ? role!=='operator' : role!=='auditor';
   });
-  return <div className="shell admin-shell" data-admin-entry data-collapsed={collapsed}>
-    <header className="admin-header">
-      <a className="brand" href="/">OpenToken</a>
-      <div><a href="/">模型广场</a><a href="/dashboard">控制台</a></div>
-      <form action="/logout" method="post"><span>{roleNames[role]}</span><button>退出登录</button></form>
-    </header>
-    <aside>
-      <strong className="admin-section">管理员</strong>
-      <NavigationMenu><nav aria-label="管理员后台">
+  return <Workbench role={roleNames[role]} nav={<nav aria-label="管理员后台">
         {visible.map(([href,label,icon])=><a key={href} href={href} title={label} aria-label={label} aria-current={path===href?'page':undefined}>
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={icon}/></svg>
           <span>{label}</span></a>)}
         <a className="console-return" href="/dashboard" aria-label="返回用户控制台" title="返回用户控制台">↩ <span>返回用户控制台</span></a>
-      </nav></NavigationMenu>
-      <button className="collapse-nav" aria-expanded={!collapsed} onClick={()=>setCollapsed(!collapsed)}
-        aria-label={collapsed?'展开侧边栏':'收起侧边栏'}>{collapsed?'»':'«  收起侧边栏'}</button>
-    </aside>
-    <main><div className="workspace">{children}</div></main>
-  </div>;
+      </nav>}>{children}</Workbench>;
 }

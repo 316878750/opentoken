@@ -1,8 +1,13 @@
 'use client';
 import {useState,type FormEvent} from 'react';
 import type {Display,Entry} from '@/lib/admin-directory';
+import {isEndpointPath} from '@/lib/display-endpoints';
 import {api,ApiError} from '../../console';
 import {Drawer} from '../drawer';
+
+const endpointHint='请填写 /v1/ 路径或 https:// 完整接入地址。';
+const jsonHint='请检查端点 JSON 格式。';
+class FormError extends Error {}
 
 export type Mode={kind:Entry['kind'];item?:Entry;name?:string;remove?:boolean};
 export function defaults():Display{
@@ -25,10 +30,12 @@ export function DisplayEditor({mode,entries,close,done}:{mode:Mode;entries:Entry
   const [error,fail]=useState(''),[busy,wait]=useState(false);
   const noun=nouns[kind];
   function apply(raw:string){
-    const obj=JSON.parse(raw);
-    if(!obj||Array.isArray(obj)||typeof obj!=='object')throw Error();
+    let obj:unknown;
+    try{obj=JSON.parse(raw);}catch{throw new FormError(jsonHint);}
+    if(!obj||Array.isArray(obj)||typeof obj!=='object')throw new FormError(jsonHint);
     const result=Object.entries(obj) as Endpoint[];
-    if(result.some(([key,v])=>!key||!v||typeof v.path!=='string'||!['GET','POST'].includes(v.method)))throw Error();
+    if(result.some(([key,v])=>!key||!v||typeof v.path!=='string'||!['GET','POST'].includes(v.method)))throw new FormError(jsonHint);
+    if(result.some(([,v])=>!isEndpointPath(v.path)))throw new FormError(endpointHint);
     return result;
   }
   async function submit(e:FormEvent){
@@ -36,11 +43,12 @@ export function DisplayEditor({mode,entries,close,done}:{mode:Mode;entries:Entry
     wait(true);fail('');
     try{
       const endpoints=json===null?pairs:apply(json);
-      if(new Set(endpoints.map(p=>p[0])).size!==endpoints.length)throw Error();
+      if(new Set(endpoints.map(p=>p[0])).size!==endpoints.length)throw new FormError(jsonHint);
+      if(endpoints.some(([,v])=>!isEndpointPath(v.path??'')))throw new FormError(endpointHint);
       const body=kind==='vendor'?{description:form.description,icon:form.icon}:{...form,endpoints:Object.fromEntries(endpoints)};
       await writeEntry(kind,name,remove?null:body,item);
       done();
-    }catch(err){fail(err instanceof ApiError?err.message:'请核对端点格式与唯一名称，保存结果以刷新为准。');}finally{wait(false);}
+    }catch(err){fail(err instanceof ApiError||err instanceof FormError?err.message:'请核对端点格式与唯一名称，保存结果以刷新为准。');}finally{wait(false);}
   }
   return <Drawer directory badge={remove?'删除':item?'编辑':'新建'} title={(remove?'删除':item?'编辑':'创建新的')+noun} onClose={close} busy={busy}>
     <form className="panel" onSubmit={submit}>
@@ -62,8 +70,9 @@ export function DisplayEditor({mode,entries,close,done}:{mode:Mode;entries:Entry
         <label>供应商<select value={form.vendor} onChange={e=>update({...form,vendor:e.target.value})}><option value="">选择模型供应商</option>
           {entries.filter(e=>e.kind==='vendor').map(e=><option key={e.name}>{e.name}</option>)}</select></label>
         <h3>在模型广场向用户展示的端点</h3>
+        <small>可填写 /v1/ 开头的相对路径（模型广场按站点域名补全），或 https:// 完整接入地址。</small>
         <div className="tool-row"><button type="button" aria-pressed={json===null} onClick={()=>{
-          try{if(json!==null)change(apply(json));setJson(null);fail('');}catch{fail('请检查端点 JSON 格式。');}
+          try{if(json!==null)change(apply(json));setJson(null);fail('');}catch(err){fail(err instanceof FormError?err.message:jsonHint);}
         }}>可视化</button>
         <button type="button" aria-pressed={json!==null} onClick={()=>setJson(json??JSON.stringify(Object.fromEntries(pairs),null,2))}>手动编辑</button>
         <button type="button" onClick={()=>{change([['chat',{path:'/v1/chat/completions',method:'POST'}]]);setJson(null);}}>填入模板</button></div>
@@ -71,7 +80,7 @@ export function DisplayEditor({mode,entries,close,done}:{mode:Mode;entries:Entry
           {!pairs.length&&<p className="list-empty">暂无数据，点击下方按钮添加键值对</p>}
           {pairs.map(([key,ep],i)=><div className="field-grid" key={i}>
             <input aria-label="端点名称" placeholder="chat" required value={key} onChange={e=>change(pairs.map((p,j)=>i===j?[e.target.value,ep]:p))}/>
-            <input aria-label="端点路径" placeholder="/v1/chat/completions" required value={ep.path} onChange={e=>change(pairs.map((p,j)=>i===j?[key,{...ep,path:e.target.value}]:p))}/>
+            <input aria-label="端点路径" placeholder="/v1/chat/completions 或 https://…" required value={ep.path} onChange={e=>change(pairs.map((p,j)=>i===j?[key,{...ep,path:e.target.value}]:p))}/>
             <select aria-label="请求方法" value={ep.method} onChange={e=>change(pairs.map((p,j)=>i===j?[key,{...ep,method:e.target.value==='GET'?'GET':'POST'}]:p))}><option>POST</option><option>GET</option></select>
             <button type="button" onClick={()=>change(pairs.filter((_,j)=>i!==j))}>移除</button>
           </div>)}

@@ -14,6 +14,10 @@ h1 { font-size: var(--zc-type-xl-size); line-height: var(--zc-type-xl-line); }
 h2 { font-size: var(--zc-type-lg-size); line-height: var(--zc-type-lg-line); }
 p + p { margin-top: var(--zc-space-8); }
 code { font-family: var(--zc-font-mono); overflow-wrap: anywhere; }
+.endpoint-list {display:flex;flex-direction:column;gap:4px}
+.endpoint-item {display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.endpoint-item code {font-size:.8125rem}
+.endpoint-item button {min-height:26px;padding:2px 7px;font-size:.75rem}
 .muted, .heading p { color: var(--zc-color-text-muted); }
 .heading { display: grid; gap: var(--zc-space-8); margin-bottom: var(--zc-space-16); }
 .shell { display: grid; grid-template-columns: var(--zc-layout-sidebar) minmax(0, 1fr); min-height: 100vh; }

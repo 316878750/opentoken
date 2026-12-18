@@ -2727,9 +2727,26 @@ test('personal discount snapshot and directory edits stay isolated from other us
     enabled:true,sync:false,featured:true,weight:40,endpoints:{chat:{method:'POST',path:'/v1/chat/completions'}}}};
   const saved=await write(presentation);
   assert.equal(saved.status,200);
-  assert.match(await (await fetch(base+'/')).text(),/public-mock-directory/);
+  const marketHtml=await (await fetch(base+'/')).text();
+  assert.match(marketHtml,/public-mock-directory/);
+  assert.match(marketHtml,new RegExp(base.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'/v1/chat/completions'));
+  assert.match(marketHtml,/aria-label="复制 mock-text 的 chat 接入地址"/);
+  for(const bad of ['http://api.example.test/v1/chat/completions','/v2/chat/completions','ftp://api.example.test/v1/chat',
+    'https://api.example.test/v1/chat/completions?x=1','https://api.example.test/v1/../chat','https://user:pw@api.example.test/v1/chat',`/v1/${'a'.repeat(200)}`]){
+    const rejected=await write({...presentation,body:{...presentation.body,endpoints:{chat:{method:'POST',path:bad}}},expected:saved.data.requestId});
+    assert.equal(rejected.status,400,'endpoint path should be rejected: '+bad);
+  }
+  const fullEndpoint='https://api.example.test/v1/chat/completions';
+  const fullSaved=await write({...presentation,body:{...presentation.body,endpoints:{chat:{method:'POST',path:fullEndpoint}}},expected:saved.data.requestId});
+  assert.equal(fullSaved.status,200);
+  const fullHtml=await (await fetch(base+'/')).text();
+  assert.ok(fullHtml.includes(fullEndpoint));
+  assert.match(fullHtml,/aria-label="复制 mock-text 的 chat 接入地址"/);
+  const backSaved=await write({...presentation,expected:fullSaved.data.requestId});
+  assert.equal(backSaved.status,200);
+  const savedRequestId=backSaved.data.requestId;
   assert.equal((await write({...vendor,body:null,expected:savedVendor.data.requestId})).status,409);
-  const hidden=await write({...presentation,body:{...presentation.body,featured:false},expected:saved.data.requestId});
+  const hidden=await write({...presentation,body:{...presentation.body,featured:false},expected:savedRequestId});
   assert.equal(hidden.status,200);
   assert.doesNotMatch(await (await fetch(base+'/')).text(),/public-mock-directory/);
   assert.equal((await write({...presentation,body:null,expected:hidden.data.requestId})).status,200);

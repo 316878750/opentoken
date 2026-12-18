@@ -65,6 +65,10 @@
 .market-cap span {font-size:12px;color:var(--muted);padding:2px 7px;border-radius:5px;background:var(--zc-color-subtle)}
 .market-cap [data-stream=true] {color:var(--zc-color-success);background:var(--zc-color-success-surface)}
 .market-card summary {cursor:pointer;color:var(--zc-color-accent);margin:6px 0}
+.market-endpoint {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0;font-size:13px}
+.market-endpoint code {font:12px/1.5 var(--zc-font-mono);background:var(--zc-color-subtle);padding:2px 5px;border-radius:5px;overflow-wrap:anywhere}
+.market-main .endpoint-copy {min-height:28px;padding:3px 8px;font-size:12px;background:var(--zc-color-subtle);border:0;flex-shrink:0}
+.market-main .endpoint-copy:hover {color:var(--zc-color-accent);background:var(--zc-color-tint)}
 .market-card dl {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:14px 0;border-block:1px solid var(--line);margin-top:auto}
 .market-card dt {font-size:12px;color:var(--muted)}
 .market-card dd {margin:5px 0 0;font:600 14px/1.45 var(--zc-font-mono);font-variant-numeric:tabular-nums}

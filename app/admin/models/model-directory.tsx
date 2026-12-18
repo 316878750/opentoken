@@ -14,6 +14,7 @@ export function ModelDirectory({data,timeZone,pricing,error}:{data?:AdminModelCa
   const entries=directory.data?.items??[];
   const vendors=entries.filter(e=>e.kind==='vendor');
   const [copied,copy]=useState('');
+  const [copiedEndpoint,copyEndpoint]=useState('');
   const [tab,choose]=useState(''),[search,query]=useState(''),[vendor,filter]=useState('');
   const [compact,toggle]=useState(false),[page,go]=useState(1),[order,sort]=useState('');
   const [mode,set]=useState<Mode|null>(null),[tools,show]=useState(''),[busy,wait]=useState(false);
@@ -80,7 +81,13 @@ export function ModelDirectory({data,timeZone,pricing,error}:{data?:AdminModelCa
           try{await navigator.clipboard.writeText(name);copy(name);}catch{fail('无法复制，请手动选取名称。');}
         }}>{copied===name?'已复制':'⧉'}</button></span>,d?.match??'精确',d?.sync===false?'否':'是',d?.featured===false?'否':'是',d?.weight??0,
           d?.description,d?.vendor,d?.tags,d?.types,d?.input,d?.output,d?.context||live?.maxContextTokens,d?.maxInput,d?.maxOutput||live?.maxOutputTokens,
-          d?.maxReasoning,d?.spec,d?.released,d&&Object.keys(d.endpoints).join('、'),live?.bindings.length,
+          d?.maxReasoning,d?.spec,d?.released,
+          Object.keys(d?.endpoints??{}).length?<span key="endpoints" className="endpoint-list">{Object.entries(d!.endpoints).map(([epName,ep])=>
+            <span key={epName} className="endpoint-item">{epName} · {ep.method} <code>{ep.path}</code>
+              <button type="button" title="复制端点地址" aria-label={'复制 '+name+' 的 '+epName+' 端点地址'} onClick={async()=>{
+                try{await navigator.clipboard.writeText(ep.path);copyEndpoint(name+'|'+epName);}catch{fail('无法复制，请手动选取端点地址。');}
+              }}>{copiedEndpoint===name+'|'+epName?'已复制':'⧉'}</button></span>)}</span>:undefined,
+          live?.bindings.length,
           live?.rates.filter(r=>!r.closedAt).map(r=>r.group).join('、'),live?.rates.length?'按量':'未定价',date(item?.createdAt),date(item?.updatedAt)];
         return <tr key={name}>{cells.map((c,i)=><td className={c==null||c===''?'empty-field':undefined} data-label={headings[i]} key={headings[i]}>{c==null||c===''?'—':c}</td>)}
           <td data-label="操作" className="record-wide">

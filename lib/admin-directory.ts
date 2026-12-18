@@ -4,6 +4,7 @@ import {adminRole} from './admin';
 import {store} from './data';
 import {Fault} from './gateway';
 import {channelCredentials} from './channel-credentials';
+import {endpointPath} from './display-endpoints';
 
 const text=z.string().trim().max(160);
 const id=z.string().trim().min(1).max(128);
@@ -13,7 +14,7 @@ const display=z.strictObject({
   tags:text,types:text,input:text,output:text,context:text,spec:text,maxInput:text,maxOutput:text,maxReasoning:text,
   released:z.union([z.literal(''),z.iso.date()]),enabled:z.boolean(),featured:z.boolean(),sync:z.boolean(),weight:z.int().min(0).max(999999),
   endpoints:z.record(z.string().regex(/^[\w.-]{1,60}$/),z.strictObject({
-    path:z.string().regex(/^\/v1\/[A-Za-z0-9_./-]{1,120}$/),method:z.enum(['GET','POST'])
+    path:endpointPath,method:z.enum(['GET','POST'])
   })).refine(e=>Object.keys(e).length<=16)
 });
 export const profileBody=z.strictObject({username:z.string().trim().regex(/^[\p{L}\p{N}_.-]{1,64}$/u),

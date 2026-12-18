@@ -5,6 +5,7 @@ import {Glyph,SiteBar} from './workbench';
 import {useRouter} from 'next/navigation';
 import {maxPriceMicros,pricedModels,priceFields,priceLabels,type MarketModel,type PriceField} from '@/lib/market-catalog';
 import {catalogPrice,pricingPath} from '@/lib/catalog-display';
+import {displayEndpointUrl} from '@/lib/display-endpoints';
 
 const emptyLimits={input:'',cached:'',output:''};
 function priceText(range:MarketModel[PriceField]){
@@ -60,13 +61,14 @@ function Comparison({models,remove}:{models:MarketModel[];remove:(id:string)=>vo
   </section>;
 }
 
-export function Market({models}:{models:MarketModel[]|null}) {
+export function Market({models,origin=''}:{models:MarketModel[]|null;origin?:string}) {
   const router=useRouter();
   const [query,setQuery]=useState('');
   const [view,setView]=useState<'grid'|'list'>('grid');
   const [category,setCategory]=useState<'全部'|'API 模型'|'模拟模型'>('全部');
   const [streaming,setStreaming]=useState(false);
   const [copyNotice,setCopyNotice]=useState('');
+  const [endpointCopy,setEndpointCopy]=useState('');
   const [limits,setLimits]=useState(emptyLimits);
   const [sort,setSort]=useState('');
   const [ids,setIds]=useState<string[]>([]);
@@ -108,6 +110,10 @@ export function Market({models}:{models:MarketModel[]|null}) {
   async function copy(model:string){
     try{await navigator.clipboard.writeText(model);setCopyNotice('已复制 '+model);}
     catch{setCopyNotice('请选中模型 ID 后手动复制。');}
+  }
+  async function copyEndpoint(model:string,name:string,url:string){
+    try{await navigator.clipboard.writeText(url);setEndpointCopy(model+'|'+name);setCopyNotice('已复制 '+name+' 接入地址 '+url);}
+    catch{setCopyNotice('请选中接入地址后手动复制。');}
   }
   return <div className="market">
     <SiteBar area="market"/>
@@ -155,7 +161,11 @@ export function Market({models}:{models:MarketModel[]|null}) {
                 {r.display.description&&<p>{r.display.description}</p>}
                 <details><summary>模型资料</summary>
                   {[r.display.provider,r.display.types,r.display.input,r.display.output,r.display.spec,r.display.released].filter(Boolean).join(' · ')}
-                  {Object.entries(r.display.endpoints).map(([name,ep])=><p key={name}>{name} · {ep.method} {ep.path}</p>)}
+                  {Object.entries(r.display.endpoints).map(([name,ep])=>{
+                    const url=displayEndpointUrl(origin,ep.path);
+                    return <p key={name} className="market-endpoint">{name} · {ep.method} <code>{url}</code>
+                      <button type="button" className="endpoint-copy" aria-label={'复制 '+r.model+' 的 '+name+' 接入地址'} onClick={()=>copyEndpoint(r.model,name,url)}>{endpointCopy===r.model+'|'+name?'已复制':'复制'}</button></p>;
+                  })}
                 </details></>}
               <p className="market-limits">上下文 {r.maxContextTokens.toLocaleString('zh-CN')} · 最大输出 {r.maxOutputTokens.toLocaleString('zh-CN')} Token</p>
               </div><dl>{priceFields.map(f=><div key={f}><dt>{priceLabels[f]}</dt><dd>{priceText(r[f])}</dd></div>)}</dl>

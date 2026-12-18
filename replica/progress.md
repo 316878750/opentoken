@@ -1,5 +1,13 @@
 # OpenToken 开发进度表
 
+**2026 年 12 月 18 日 · 隔离验证（未部署正式站）· 渠道管理补强 3/3：模型展示端点完整接入地址与复制。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md)
+
+- 新增 `lib/display-endpoints.ts`：`isEndpointPath`/`endpointPath` 允许 `/v1/…` 相对路径（与原正则一致）或 `https://` 完整接入地址（最长 400 字符，拒绝空白、`..`、`//`、`http:`、查询参数、片段、账号信息与非常规序列化），`displayEndpointUrl` 对相对路径按站点 origin 补全。`lib/admin-directory.ts` 的 `display.endpoints[].path` 改用该 schema，接口不新增字段、不新增迁移。
+- 编辑器 `display-editor.tsx`：可视化行与端点 JSON 均做客户端校验并给出统一提示（`/v1/` 路径或 `https://` 完整接入地址），占位符与说明同步更新，「填入模板」保持 `/v1/chat/completions`，`端点 JSON` 标签与可视化/手动编辑切换保持不变。
+- 模型广场 `app/market.tsx`：`app/page.tsx` 从请求头推导站点 origin（`x-forwarded-host`/`host` + 协议，仅接受受控 host 字符，本地回退 http），相对路径补全为完整 URL，`https://` 完整地址原样展示；每个端点附复制按钮（`navigator.clipboard`，`role=status` 提示成功或手动复制），不引入供应商或内部字段。仅修改 `app/market.css` 端点行样式。
+- 后台 `model-directory.tsx`：端点列按 `name · method path` 展示全部端点，完整地址原样，并提供复制按钮；`app/styles.css` 增加端点列表样式。
+- 验收：隔离环境 `npx tsc --noEmit`、`npm run build` 通过；`npm test` 全量通过（含新增：完整 `https://` 端点写入 200、公开 HTML 含站点补全 URL 与复制入口、非法路径 400、相对路径回写恢复）。Playwright 浏览器检查仍按 `OPENTOKEN_PLAYWRIGHT_MODULE` 条件执行，本次未在浏览器中实跑。
+
 **2026 年 12 月 18 日 · 隔离验证（未部署正式站）· 渠道管理补强 1/3：标签聚合与批量操作。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md)
 
 - 渠道列表新增按标签筛选与顶部标签聚合计数（按渠道当前生效版本，无则草稿版本统计）。标签筛选与原有类型、状态、模型、分组、文本搜索组合生效。

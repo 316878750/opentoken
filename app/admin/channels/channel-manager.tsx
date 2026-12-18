@@ -27,7 +27,11 @@ type Version = Options & {id:string;name:string;type:string;bindings:(Pair & Par
   publishedAt:string|null;endpoint?:string|null;credentialAvailable?:boolean;credentialRef?:string;policy?:Policy;testModel?:TestModel};
 export type Channel = {id:string;enabled:boolean;active:Version|null;draft:Version|null;history:Version[]};
 export type ChannelData = {items:Channel[];canWrite:boolean;options?:(Pair & {upstreamModel:string})[];credentials?:Credential[];
-  legacy?:(Pair & {status:'managed'|'ready'|'mismatch';credentialRegistered:boolean})[]};
+  legacy?:(Pair & {status:'managed'|'ready'|'mismatch';credentialRegistered:boolean})[];
+  tags?:{tag:string;count:number}[]};
+type BulkAction = 'test'|'enable'|'disable';
+type BulkResponse = {action:BulkAction;summary:{total:number;succeeded:number;failed:number};
+  items:{id:string;name:string|null;ok:boolean;status:string;message:string;passed?:number;total?:number}[]};
 
 function emptyDraft():Draft {
   return {name:'',credentialRef:'',bindings:[],policy:{priority:0,weight:100,automaticFailover:false,autoPublishModels:[]}};
@@ -56,6 +60,8 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
   const [busy,setBusy] = useState(false);
   const [notice,setNotice] = useState('');
   const [error,setError] = useState('');
+  const [bulkAsk,setBulkAsk] = useState<{action:BulkAction;ids:string[]}|null>(null);
+  const [bulkReason,setBulkReason] = useState('');
   const selected = data?.items.find(item=>item.id===selectedId);
   const currentDraft = selected?.draft;
   const primary=currentDraft?defaultIndex(currentDraft):-1;
@@ -67,6 +73,7 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
     setPendingVersion(null);setBatch(null);setProgress('');
     setSelected(id);setSection(mode);setEditing(null);setChecking(null);
     setReason('');setRollbackId('');setNotice('');setError('');
+    setBulkAsk(null);setBulkReason('');
   }
   function close(){view('','detail');}
   function defaultIndex(version:Version){
@@ -124,6 +131,21 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
     finally{setProgress('');setBusy(false);channels.refresh();}
   }
 
+  async function bulkRun(action:BulkAction,ids:string[]){
+    if (action!=='test' && bulkReason.trim().length<3){setError('请填写至少三个字的变更原因。');return;}
+    setBusy(true);setNotice('');setError('');
+    try{
+      const result=await api<BulkResponse>(endpoint+'/bulk',{method:'POST',body:JSON.stringify({action,channelIds:ids,
+        ...(action==='test'?{}:{reason:bulkReason.trim()})}),signal:AbortSignal.timeout(120000)});
+      const failed=result.items.filter(item=>!item.ok);
+      const label={test:'批量测试',enable:'批量启用',disable:'批量停用'}[action];
+      const summary=`${label}完成：成功 ${result.summary.succeeded} 个，失败 ${result.summary.failed} 个。`;
+      if(failed.length)setError(summary+' '+'失败：'+failed.map(item=>(item.name??item.id.slice(0,8))+'（'+item.message+'）').join('；'));
+      else setNotice(summary);
+      setBulkAsk(null);setBulkReason('');
+    }catch(e){setError(e instanceof ApiError?e.message:'批量操作结果暂未确认，请刷新核对。');}
+    finally{setBusy(false);channels.refresh();}
+  }
   async function change(action:'enable'|'disable'|'rollback',versionId?:string) {
     if (reason.trim().length<3) { setError('请填写至少三个字的变更原因。'); return; }
     const result = await post<{enabled:boolean}>('/'+selectedId+'/'+action,{versionId,reason:reason.trim()});
@@ -145,9 +167,22 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
   return <>
     <section className="panel">
       <h1>渠道管理</h1>
-      {data && <ChannelList data={data} open={view} edit={openDraft} busy={busy} refresh={channels.refresh}/>}
+      {data && <ChannelList data={data} open={view} edit={openDraft} busy={busy} refresh={channels.refresh}
+        bulk={(action,ids)=>setBulkAsk({action,ids})}/>}
       {channels.error && <p className="error" role="alert">{channels.error}</p>}
       {!data && !channels.error && <p role="status">正在读取渠道…</p>}
+      {bulkAsk && <Drawer title="确认批量操作" busy={busy} onClose={()=>{setBulkAsk(null);setBulkReason('');}}>
+        <section className="panel">
+          <p>将对选中的 {bulkAsk.ids.length} 个渠道执行：{{test:'连接测试',enable:'启用',disable:'停用'}[bulkAsk.action]}。</p>
+          {bulkAsk.action==='enable' && <p className="tip">启用会使用各渠道当前草稿版本；若仍有绑定的模型与分组被其他启用渠道占用、未通过测试或缺少有效密钥，该渠道会被跳过并计入失败。变更原因将写入全部成功记录的审计日志。</p>}
+          {bulkAsk.action==='enable' && <label>变更原因<input maxLength={160} value={bulkReason} onChange={e=>setBulkReason(e.target.value)}/></label>}
+          {bulkAsk.action==='disable' && <p className="tip">停用会停止所选渠道所有生效绑定的新请求，已受理的调用仍会结算。变更原因将写入全部成功记录的审计日志。</p>}
+          {bulkAsk.action==='disable' && <label>变更原因<input maxLength={160} value={bulkReason} onChange={e=>setBulkReason(e.target.value)}/></label>}
+          {bulkAsk.action==='test' && <p className="tip">将按顺序测试每个渠道当前版本的绑定，每项最多产生与手动测试相同的供应商费用；任一渠道失败会记录原因并继续下一个渠道。</p>}
+          <div className="actions"><button className={bulkAsk.action==='disable'?'danger':'primary'} disabled={busy} onClick={()=>void bulkRun(bulkAsk.action,bulkAsk.ids)}>确认执行</button>
+            <button disabled={busy} onClick={()=>{setBulkAsk(null);setBulkReason('');}}>取消</button></div>
+        </section>
+      </Drawer>}
     </section>
     {editing!==null && data?.canWrite && <ChannelEditor data={data} editing={editing} initial={draft} close={close}
       refresh={channels.refresh} saved={(id,message)=>{channels.refresh();view(id,'test');setNotice(message);}}/>}

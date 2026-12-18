@@ -1700,6 +1700,58 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   assert.equal(rotatedAuth.data.disabled,true);
   assert.match(rotatedAuth.data.hint,/HTTP 401/);
   assert.equal(await legacyListed(),false);
+
+  const listNow = async()=> (await request(basePath,{sessionOverride:adminCookie})).data;
+  const bulkPath = '/api/admin/channels/bulk';
+  const bulk = (body,sessionOverride=adminCookie)=>request(bulkPath,{method:'POST',sessionOverride,body});
+  // Non-admin roles cannot use batch operations; enable/disable need a recent admin login.
+  assert.equal((await bulk({action:'test',channelIds:[first.data.id]},operatorCookie)).status,403);
+  assert.equal((await bulk({action:'test',channelIds:[first.data.id]},userCookie)).status,403);
+  assert.equal((await bulk({action:'disable',channelIds:[first.data.id],reason:'批量停用未重新登录'},
+    adminCookie.split('; ').filter(c=>!c.startsWith('opentoken_admin_recent=')).join('; '))).status,403);
+  assert.equal((await bulk({action:'test',channelIds:[]})).status,400);
+  assert.equal((await bulk({action:'test',channelIds:Array.from({length:21},()=>crypto.randomUUID())})).status,400);
+  assert.equal((await bulk({action:'disable',channelIds:[first.data.id],reason:'x'})).status,400);
+  // One missing channel and one duplicate do not block the valid channel in the same batch.
+  const bulkMixed = await bulk({action:'test',channelIds:[standby.data.id,crypto.randomUUID(),standby.data.id]});
+  assert.equal(bulkMixed.status,200);
+  assert.equal(bulkMixed.data.summary.total,3);
+  assert.equal(bulkMixed.data.summary.succeeded,1);
+  assert.equal(bulkMixed.data.summary.failed,2);
+  assert.deepEqual(bulkMixed.data.items.map(item=>[item.ok,item.status]),[[true,'passed'],[false,'channel_not_found'],[false,'duplicate']]);
+  // Batch stop disables active channels and skips duplicates instead of failing the whole request.
+  const bulkStop = await bulk({action:'disable',channelIds:[first.data.id,standby.data.id,first.data.id],reason:'批量停用验收'});
+  assert.equal(bulkStop.status,200);
+  assert.equal(bulkStop.data.summary.succeeded,2);
+  assert.equal(bulkStop.data.summary.failed,1);
+  assert.deepEqual(bulkStop.data.items.map(item=>item.ok),[true,true,false]);
+  assert.equal((await run()).status,400);
+  // Batch enable uses each channel's current draft version: Primary's tested green draft comes back,
+  // while Standby is rejected because that model and group are already served by Primary.
+  const bulkStart = await bulk({action:'enable',channelIds:[first.data.id,standby.data.id],reason:'批量启用验收'});
+  assert.equal(bulkStart.status,200);
+  assert.equal(bulkStart.data.summary.succeeded,1);
+  assert.equal(bulkStart.data.summary.failed,1);
+  assert.deepEqual(bulkStart.data.items.map(item=>[item.ok,item.status]),[[true,'enabled'],[false,'channel_route_conflict']]);
+  assert.match(bulkStart.data.items[1].message,/已有其他启用渠道|停用原渠道/);
+  assert.equal((await run()).data.choices[0].message.content,'green');
+  // A batch test that hits one failing channel reports its status and keeps going to the next channel.
+  const bulkTestFailed = await bulk({action:'test',channelIds:[expiring.data.id,adoption.data.id]});
+  assert.equal(bulkTestFailed.status,200);
+  assert.equal(bulkTestFailed.data.summary.succeeded,1);
+  assert.equal(bulkTestFailed.data.summary.failed,1);
+  assert.deepEqual(bulkTestFailed.data.items.map(item=>[item.ok,item.status]),[[false,'auth_failed'],[true,'passed']]);
+  // Restore the single-route fixture state used by the browser checks below.
+  assert.equal((await post(path+'/rollback',{versionId:oldVersion,reason})).status,200);
+  assert.equal((await run()).data.choices[0].message.content,'blue');
+  // Tag aggregation counts channels by their current (active, else draft) tag without changing routing.
+  const beforeTags = (await listNow()).tags;
+  const tagged = await post('',{...draft('Tagged route',ref),tag:'批量标记',
+    bindings:[{...binding,model:'compatible-chat',upstreamModel:'vendor/text-model'}]});
+  assert.equal(tagged.status,201);
+  const afterTags = (await listNow()).tags;
+  assert.ok(afterTags.some(item=>item.tag==='批量标记' && item.count===1));
+  assert.deepEqual(beforeTags.filter(item=>!afterTags.some(next=>next.tag===item.tag)),[]);
   if(process.env.OPENTOKEN_PLAYWRIGHT_MODULE){
     const {chromium}=await import(process.env.OPENTOKEN_PLAYWRIGHT_MODULE);
     const {verifyChannelForm}=await import('./channel-browser.mjs');

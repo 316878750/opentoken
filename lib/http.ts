@@ -6,7 +6,7 @@ import { readPricing,writePricing,pricingInput } from './admin-pricing';
 import { readSettings, settingsChange, settingsPage, writeSettings, siteDisplay } from './admin-settings';
 import { adminAccess, hasRecentAdminAuth, recordLoginEvent, setRecentAdminAuth } from './admin';
 import { issueAdminRedeem, listAdminRedeem, voidAdminRedeem } from './admin-redeem';
-import { channelDraftInput, channelProbeInput, channelDisableInput, channelPublishInput, changeChannel,
+import { channelDraftInput, channelBulkInput, channelProbeInput, channelDisableInput, channelPublishInput, bulkChannels, changeChannel,
   credentialInput,discoveryInput,registerCredential,discoverModels,listChannels, probeChannel, saveChannel } from './admin-channels';
 import { listAdminModels, modelAdminInput, writeAdminModel } from './admin-models';
 import { listAdminLogs, loginLogFilter, operationLogFilter } from './admin-logs';
@@ -248,6 +248,7 @@ export async function handle(req: NextRequest) {
       return json({id,requestId},status,requestId);
     }
     if (route === 'GET /api/admin/channels') return json(await listChannels(user));
+    if (route === 'POST /api/admin/channels/bulk') return json(await bulkChannels(user,parse(channelBulkInput,await body(req)),hasRecentAdminAuth(req,token)));
     if (route === 'POST /api/admin/channels/credentials') return json(await registerCredential(user,parse(credentialInput,await body(req)),hasRecentAdminAuth(req,token)),201);
     if (route === 'POST /api/admin/channels/discover') return json(await discoverModels(user,parse(discoveryInput,await body(req))));
     if (route === 'POST /api/admin/channels') {

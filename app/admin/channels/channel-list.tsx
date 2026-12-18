@@ -8,11 +8,12 @@ const types = {'':'全部',compatible:'OpenAI 兼容',official:'官方 OpenAI'};
 const columns=['ID','名称','分组','类型','状态','响应时间','优先级','权重'] as const;
 const state=(c:Channel)=>c.enabled?'已启用':c.active?'已停用':'草稿';
 const current=(c:Channel)=>c.active??c.draft;
-const defaults={text:'',model:'',group:'',status:'',type:''};
+const defaults={text:'',model:'',group:'',status:'',type:'',tag:''};
 
-export function ChannelList({data,refresh,open,edit,busy}:{
+export function ChannelList({data,refresh,open,edit,busy,bulk}:{
   data:ChannelData;refresh:()=>void;open:(id:string,section:string)=>void;
   edit:(channel?:Channel,copy?:boolean)=>void;busy:boolean;
+  bulk:(action:'test'|'enable'|'disable',ids:string[])=>void;
 }) {
   const [filters,setFilters]=useState(defaults);
   const [page,setPage]=useState(1);
@@ -21,12 +22,15 @@ export function ChannelList({data,refresh,open,edit,busy}:{
   const [dense,setDense]=useState(false);
   const [config,setConfig]=useState(false);
   const [hidden,setHidden]=useState<string[]>([]);
+  const [selected,setSelected]=useState<string[]>([]);
   const filter=(next:Partial<typeof defaults>)=>{setPage(1);setFilters({...filters,...next});};
   const groups=[...new Set(data.items.flatMap(c=>[c.active,c.draft].flatMap(v=>v?.bindings.map(b=>b.group)??[])))];
+  const tagCounts=data.tags??[];
   const rows=data.items.filter(c=>{
     if(filters.status && filters.status!==state(c))return false;
     const version=current(c);
     if(filters.type && filters.type!==version?.type)return false;
+    if(filters.tag && (version?.tag??'').trim()!==filters.tag)return false;
     return [c.active,c.draft].some(v=>v && [c.id,v.name,v.tag,v.endpoint,v.credentialRef].join(' ').toLowerCase().includes(filters.text.toLowerCase().trim()) &&
       ((!filters.group && !filters.model.trim()) || ((!filters.group || v.selection?.groups.includes(filters.group)) && [v.testModel?.upstreamModel,...(v.selection?.models??[])].some(id=>id?.toLowerCase().includes(filters.model.trim().toLowerCase()))) || v.bindings.some(b=>(!filters.group || b.group===filters.group) &&
         [b.model,b.upstreamModel].join(' ').toLowerCase().includes(filters.model.trim().toLowerCase()))));
@@ -34,6 +38,11 @@ export function ChannelList({data,refresh,open,edit,busy}:{
   if(sort)rows.sort((a,b)=>a.id.localeCompare(b.id));
   const last=Math.max(1,Math.ceil(rows.length/size)), at=Math.min(page,last);
   const visible=columns.filter(col=>data.canWrite || !['优先级','权重'].includes(col));
+  const pageIds=rows.slice((at-1)*size,at*size).map(c=>c.id);
+  const picked=selected.filter(id=>rows.some(c=>c.id===id));
+  const allPicked=pageIds.length>0 && pageIds.every(id=>picked.includes(id));
+  const toggle=(id:string)=>setSelected(current=>current.includes(id)?current.filter(x=>x!==id):[...current,id]);
+  const toggleAll=()=>setSelected(allPicked?picked.filter(id=>!pageIds.includes(id)):[...new Set([...picked,...pageIds])]);
 
   return <>
     <div className="admin-tabs">{Object.entries(types).map(([type,label])=><button key={type}
@@ -52,14 +61,30 @@ export function ChannelList({data,refresh,open,edit,busy}:{
       <input type="search" aria-label="模型关键字" value={filters.model} onChange={e=>filter({model:e.target.value})} placeholder="模型关键字"/>
       <select aria-label="选择分组" value={filters.group} onChange={e=>filter({group:e.target.value})}><option value="">选择分组</option>
         {groups.map(group=><option key={group}>{group}</option>)}</select>
+      <select aria-label="选择标签" value={filters.tag} onChange={e=>filter({tag:e.target.value})}><option value="">全部标签</option>
+        {tagCounts.map(item=><option key={item.tag} value={item.tag}>{item.tag}（{item.count}）</option>)}</select>
       <button onClick={()=>filter(defaults)}>重置</button>
     </div>
+    {!!tagCounts.length && <div className="tool-row" aria-label="标签聚合">
+      <span className="muted">标签聚合</span>
+      {tagCounts.map(item=><button className="tag" key={item.tag} aria-pressed={filters.tag===item.tag}
+        onClick={()=>filter({tag:filters.tag===item.tag?'':item.tag})}>{item.tag} <small>{item.count}</small></button>)}
+      {filters.tag && <button onClick={()=>filter({tag:''})}>清除标签</button>}
+    </div>}
     {config && <div className="tool-row">{visible.map(col=><label key={col}>
       <input type="checkbox" checked={!hidden.includes(col)} disabled={col==='名称'} onChange={e=>setHidden(e.target.checked?hidden.filter(x=>x!==col):[...hidden,col])}/>{col}
     </label>)}<button onClick={()=>setHidden([])}>恢复默认</button></div>}
+    {data.canWrite && picked.length>0 && <div className="tool-row" role="group" aria-label="批量操作">
+      <span role="status">已选 {picked.length} 个渠道</span>
+      <button disabled={busy} onClick={()=>bulk('test',picked)}>批量测试</button>
+      <button disabled={busy} onClick={()=>bulk('enable',picked)}>批量启用</button>
+      <button disabled={busy} onClick={()=>bulk('disable',picked)}>批量停用</button>
+      <button disabled={busy} onClick={()=>setSelected([])}>取消选择</button>
+    </div>}
     {!rows.length?<p className="list-empty">{data.items.length?'没有符合条件的渠道，请重置筛选。':'暂无后台渠道。添加渠道后可先测试，再决定是否启用。'}</p>:
     <div className="table-wrap"><table className={'phone-records '+(dense?'compact':'')} aria-label="渠道列表">
-      <thead><tr>{visible.filter(c=>!hidden.includes(c)).map(col=><th key={col}>{col}</th>)}<th>操作</th></tr></thead>
+      <thead><tr>{data.canWrite && <th><input type="checkbox" aria-label="全选当前页" checked={allPicked} onChange={toggleAll}/></th>}
+        {visible.filter(c=>!hidden.includes(c)).map(col=><th key={col}>{col}</th>)}<th>操作</th></tr></thead>
       <tbody>{rows.slice((at-1)*size,at*size).map(c=>{
         const version=current(c)!;
         const draft=c.draft && c.active && c.draft.id!==c.active.id;
@@ -73,7 +98,8 @@ export function ChannelList({data,refresh,open,edit,busy}:{
           响应时间:!result?'未测试':result.status==='pending'?'测试中':result.status!=='passed'?'未通过':result.elapsedMs+' ms',
           优先级:version.policy?.priority,权重:version.policy?.weight,
         };
-        return <tr key={c.id}>{visible.filter(col=>!hidden.includes(col)).map(col=><td key={col} data-label={col} className={col==='名称'?'record-wide':''}>{cells[col]}</td>)}
+        return <tr key={c.id}>{data.canWrite && <td data-label="选择"><input type="checkbox" aria-label={'选择 '+version.name} checked={picked.includes(c.id)} onChange={()=>toggle(c.id)}/></td>}
+          {visible.filter(col=>!hidden.includes(col)).map(col=><td key={col} data-label={col} className={col==='名称'?'record-wide':''}>{cells[col]}</td>)}
           <td data-label="操作" className="record-wide">{data.canWrite && <>
             <button onClick={()=>open(c.id,'test')}>测试</button>
             <button onClick={()=>open(c.id,c.enabled?'disable':'publish')}>{c.enabled?'禁用':'启用'}</button>

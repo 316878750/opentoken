@@ -36,6 +36,12 @@ export const discoveryInput=z.strictObject({organization,credentialRef:z.string(
 const reasonSchema = z.string().trim().min(3).max(160);
 export const channelPublishInput = z.strictObject({versionId:z.uuid(),reason:reasonSchema});
 export const channelDisableInput = z.strictObject({reason:reasonSchema});
+export const channelBulkInput = z.discriminatedUnion('action',[
+  z.strictObject({action:z.literal('test'),channelIds:z.array(z.uuid()).min(1).max(20)}),
+  z.strictObject({action:z.literal('enable'),channelIds:z.array(z.uuid()).min(1).max(20),reason:reasonSchema}),
+  z.strictObject({action:z.literal('disable'),channelIds:z.array(z.uuid()).min(1).max(20),reason:reasonSchema}),
+]);
+export type ChannelBulkResult = {id:string;name:string|null;ok:boolean;status:string;message:string;passed?:number;total?:number};
 
 type Draft = z.infer<typeof channelDraftInput>;
 type Config = Omit<Draft,'name'|'credentialRef'>;
@@ -250,8 +256,91 @@ export async function listChannels(userId:string) {
       credentialRegistered:registry.some(entry=>entry.endpoint===provider.endpoint && entry.apiKey===provider.apiKey)};
   }));
   const options = pairs.map(({model,group,upstreamModel})=>({model,group,upstreamModel}));
+  const tags = summarizeTags(rows.map(row=>{
+    const current = row.versions.find(version=>version.id===(row.active_version_id ?? row.draft_version_id)) ?? row.versions.find(version=>version.id===row.draft_version_id);
+    return current?.config.tag;
+  }));
   return {items,canWrite,options,credentials:registry.map(({ref,type,endpoint,fingerprint})=>({ref,type,endpoint,available:!!fingerprint})),
-    legacy,policyExecution:'single_route'};
+    legacy,tags,policyExecution:'single_route'};
+}
+
+export function summarizeTags(tags:(string|undefined|null)[]){
+  const counts = new Map<string,number>();
+  for (const raw of tags) {
+    const tag = raw?.trim();
+    if (tag) counts.set(tag,(counts.get(tag)??0)+1);
+  }
+  return [...counts.entries()].map(([tag,count])=>({tag,count})).sort((a,b)=>b.count-a.count||a.tag.localeCompare(b.tag));
+}
+
+type BulkOutcome = {channelId:string;ok:boolean;status:string;message:string;passed?:number;total?:number};
+
+async function bulkOne(userId:string,channelId:string,action:'test'|'enable'|'disable',reason:string,recent:boolean):Promise<BulkOutcome> {
+  if (action==='disable') {
+    await changeChannel(userId,channelId,'disable',reason);
+    return {channelId,ok:true,status:'disabled',message:'渠道已停用。'};
+  }
+  const {db} = await store();
+  const {rows:[channel]} = await db.query<Channel>(`SELECT id,draft_version_id,active_version_id,enabled
+    FROM gateway.channels WHERE id=$1`,[channelId]);
+  if (!channel) throw new Fault(404,'channel_not_found','渠道不存在。');
+  if (action==='enable') {
+    if (!channel.draft_version_id) throw new Fault(409,'channel_binding_required','该渠道还没有可启用的版本。');
+    await changeChannel(userId,channelId,'enable',reason,channel.draft_version_id,recent);
+    return {channelId,ok:true,status:'enabled',message:'渠道已启用。'};
+  }
+  const versionId = channel.draft_version_id;
+  if (!versionId) throw new Fault(409,'channel_binding_required','该渠道还没有可测试的版本。');
+  const {rows:[version]} = await db.query<Version>('SELECT * FROM gateway.channel_versions WHERE id=$1',[versionId]);
+  const bindings = version.config.bindings;
+  if (!bindings.length) throw new Fault(409,'channel_binding_required','至少绑定一个模型与分组。');
+  const registry = await channelCredentials(db);
+  if (!registry.some(item=>item.ref===version.credential_ref && item.fingerprint===version.credential_fingerprint)) {
+    throw new Fault(409,'channel_credential_changed','原密钥引用已缺失、撤销或变更，请建立新版本。');
+  }
+  let passed = 0;
+  for (const [index] of bindings.entries()) {
+    try {
+      const result = await probeChannel(userId,channelId,{versionId:version.id,binding:index});
+      if (result.status!=='passed') {
+        return {channelId,ok:false,status:result.status,passed,total:bindings.length,
+          message:`第 ${index+1} 项连接测试未通过（${result.status}），已停止。`};
+      }
+      passed++;
+    } catch (error) {
+      if (error instanceof Fault) return {channelId,ok:false,status:error.code,passed,total:bindings.length,message:error.message};
+      throw error;
+    }
+  }
+  return {channelId,ok:true,status:'passed',passed,total:bindings.length,message:`测试完成，通过 ${passed} / ${bindings.length}。`};
+}
+
+export async function bulkChannels(userId:string,input:z.infer<typeof channelBulkInput>,recent:boolean) {
+  const role = await adminRole(userId);
+  if (role!=='system_admin') throw new Fault(403,'channel_forbidden','当前账号没有渠道管理权限。');
+  if (input.action!=='test' && !recent) throw new Fault(403,'admin_recent_auth_required','请重新登录后再批量启停渠道。');
+  const reason = input.action==='test' ? 'bulk_test' : input.reason;
+  const registry = await channelCredentials();
+  rejectSecretText(reason,registry);
+  const results:BulkOutcome[] = [];
+  const seen = new Set<string>();
+  for (const id of input.channelIds) {
+    if (seen.has(id)) { results.push({channelId:id,ok:false,status:'duplicate',message:'重复的渠道。'}); continue; }
+    seen.add(id);
+    try { results.push(await bulkOne(userId,id,input.action,reason,recent)); }
+    catch (error) {
+      if (error instanceof Fault) results.push({channelId:id,ok:false,status:error.code,message:error.message});
+      else throw error;
+    }
+  }
+  const {db} = await store();
+  const {rows:names} = await db.query<{id:string;name:string}>(`SELECT c.id, coalesce(v.name,c.id::text) AS name
+    FROM gateway.channels c LEFT JOIN gateway.channel_versions v ON v.id=c.draft_version_id WHERE c.id=ANY($1::uuid[])`,
+  [input.channelIds]);
+  const byId = new Map(names.map(row=>[row.id,row.name]));
+  const items:ChannelBulkResult[] = results.map(item=>({id:item.channelId,name:byId.get(item.channelId)??null,ok:item.ok,
+    status:item.status,message:item.message,...(item.passed!==undefined?{passed:item.passed,total:item.total}:{})}));
+  return {action:input.action,items,summary:{total:items.length,succeeded:items.filter(item=>item.ok).length,failed:items.filter(item=>!item.ok).length}};
 }
 
 export async function probeChannel(userId:string,channelId:string,{versionId,binding:index}:z.infer<typeof channelProbeInput>) {

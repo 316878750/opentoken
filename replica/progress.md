@@ -1,5 +1,13 @@
 # OpenToken 开发进度表
 
+**2026 年 12 月 18 日 · 隔离验证（未部署正式站）· 渠道管理补强 1/3：标签聚合与批量操作。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md)
+
+- 渠道列表新增按标签筛选与顶部标签聚合计数（按渠道当前生效版本，无则草稿版本统计）。标签筛选与原有类型、状态、模型、分组、文本搜索组合生效。
+- 新增 `POST /api/admin/channels/bulk`：仅系统管理员可用；批量测试/启用/停用单次最多 20 个渠道，启用与停用需要最近一次管理员登录并填写变更原因，原因同样过敏感文本检查。
+- 逐项独立执行并返回 `{action, items:[{id,name,ok,status,message,passed?,total?}], summary:{total,succeeded,failed}}`。重复 ID 标记 `duplicate`，不存在的渠道标记 `channel_not_found`，单项失败不中断同批其他渠道。批量测试复用草稿版本逐绑定向导发送真实请求，遇首个未通过绑定即停止该渠道；批量启用复用各渠道当前草稿并拦截路由冲突（`channel_route_conflict`）；批量停用沿用独立停用逻辑。
+- 界面：列表勾选渠道与当前页全选，批量操作栏显示已选数量，确认抽屉展示动作与范围，结果以汇总文案与失败明细展示。复用既有审计动作与脱敏字段，未新增迁移。
+- 验收：隔离环境 `npm run build` 通过，`npm test` 101/101 通过（含新增批量与标签断言）。Playwright 浏览器检查仍按 `OPENTOKEN_PLAYWRIGHT_MODULE` 条件执行，本次未在浏览器中实跑。
+
 **2026 年 12 月 14 日复验 · 管理员「分组与模型定价设置」与统一工作台已上线 Render 正式试点。** 8.3 继续暂停。[管理员工作流与示例](admin-workflows.md) · [功能矩阵](features.csv)
 
 [发布提交 86b33b0](https://github.com/316878750/opentoken/commit/86b33b0de43c3042fe6e36005d91a7241f2a4d4f) · [系统设置](https://opentoken-pilot.onrender.com/admin/settings) → 分组与模型定价设置

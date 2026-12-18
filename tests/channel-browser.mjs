@@ -165,7 +165,7 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
     await button('删除',modelRow).click();
     await button('确认删除',drawer).click();
     await drawer.waitFor({state:'detached'});
-    for(const [path,title] of [['model-discount','模型折扣'],['invoices','发票管理'],['users','用户管理'],
+    for(const [path,title] of [['monitor','渠道状态'],['model-discount','模型折扣'],['invoices','发票管理'],['users','用户管理'],
       ['login-logs','登录日志'],['operation-logs','操作日志'],['settings','系统设置'],['','兑换码管理']]){
       await page.goto(base+'/admin'+(path?'/'+path:''));
       await page.getByRole('heading',{name:title,exact:true}).waitFor();
@@ -234,6 +234,12 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
         await page.getByText('暂无模型折扣').waitFor();
       }
       if(path==='invoices')await page.getByText(/正式开票/).waitFor();
+      if(path==='monitor'){
+        await page.getByRole('table',{name:'渠道健康度'}).waitFor();
+        await page.getByLabel('时间范围').selectOption('15');
+        await page.getByText(/自动刷新倒计时/).waitFor();
+        await checkLayout('channel monitor');
+      }
       if(!path)await button('签发兑换码').click();
       if(!path || path==='users' || path.endsWith('-logs'))await drawer.waitFor();
       await checkLayout(path);

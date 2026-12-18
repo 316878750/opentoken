@@ -117,7 +117,7 @@ export function Login({selection,pricingModel}:{selection?:CatalogSelection;pric
         setNotice('验证器已解除，恢复码已失效。请重新登录并绑定新的验证器。');return;}
       if(!result.ok)throw new Error('login incomplete');
       const destination = new URLSearchParams(location.search).get('redirect');
-      const destinations = ['/dashboard','/pricing','/keys','/usage','/redeem','/help','/admin','/admin/channels','/admin/models',
+      const destinations = ['/dashboard','/pricing','/keys','/usage','/redeem','/help','/admin','/admin/channels','/admin/monitor','/admin/models',
         '/admin/users','/admin/model-discount','/admin/invoices','/admin/settings','/admin/login-logs','/admin/operation-logs','/security'];
       location.replace(destination==='/pricing' && pricingModel ? pricingPath(pricingModel) : destination==='/help' && selection ? helpPath(selection) : destination==='/keys' && selection ? guidePath(selection) :
         destination && destinations.includes(destination) ? destination : '/dashboard');

@@ -1746,12 +1746,117 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   assert.equal((await run()).data.choices[0].message.content,'blue');
   // Tag aggregation counts channels by their current (active, else draft) tag without changing routing.
   const beforeTags = (await listNow()).tags;
-  const tagged = await post('',{...draft('Tagged route',ref),tag:'批量标记',
+  const tagged = await post('',{...draft('Tagged route','legacy'),tag:'批量标记',
     bindings:[{...binding,model:'compatible-chat',upstreamModel:'vendor/text-model'}]});
   assert.equal(tagged.status,201);
   const afterTags = (await listNow()).tags;
   assert.ok(afterTags.some(item=>item.tag==='批量标记' && item.count===1));
   assert.deepEqual(beforeTags.filter(item=>!afterTags.some(next=>next.tag===item.tag)),[]);
+
+  // Channel health aggregates probes and traffic in a local-day window; patrols reuse per-binding probes.
+  const healthPath = '/api/admin/channels/health';
+  const patrolPath = '/api/admin/channels/patrol';
+  const health = (query,sessionOverride=adminCookie)=>request(healthPath+(query?'?'+query:''),{sessionOverride});
+  const patrol = (body,sessionOverride=adminCookie)=>request(patrolPath,{method:'POST',sessionOverride,body});
+  const noRecent = adminCookie.split('; ').filter(c=>!c.startsWith('opentoken_admin_recent=')).join('; ');
+  const badDays = await health('days=14');
+  assert.equal(badDays.status,400);
+  assert.equal(badDays.data.error.code,'invalid_request');
+  assert.equal((await health('days=7&tz=Bad%2FZone')).status,400);
+  assert.equal((await health('days=7&tz=Bad%2FZone')).data.error.code,'invalid_timezone');
+  assert.equal((await request(healthPath,{sessionOverride:userCookie})).status,403);
+  assert.equal((await request(healthPath,{sessionOverride:operatorCookie})).status,200);
+  const operatorHealth = (await health('days=7',operatorCookie)).data;
+  assert.equal(operatorHealth.canPatrol,false);
+  assert.equal((await health('days=7&tz=UTC')).data.timeZone,'UTC');
+  for (const days of [7,15,30]) {
+    const result = await health('days='+days+'&tz=UTC');
+    assert.equal(result.status,200);
+    assert.equal(result.data.days,days);
+    assert.equal(result.data.series.length,days);
+    assert.equal(result.data.fromDay,result.data.series[0].date);
+    assert.equal(result.data.throughDay,result.data.series.at(-1).date);
+    const ordered = [...result.data.series].sort((a,b)=>a.date.localeCompare(b.date));
+    assert.deepEqual(result.data.series.map(day=>day.date),ordered.map(day=>day.date));
+  }
+  const sevenDays = (await health('days=7&tz=UTC')).data;
+  assert.equal(sevenDays.canPatrol,true);
+  const firstHealth = sevenDays.items.find(item=>item.id===first.data.id);
+  assert.ok(firstHealth?.enabled);
+  assert.equal(firstHealth.versionId,oldVersion);
+  assert.ok(firstHealth.probes.passed>=1);
+  assert.equal(firstHealth.probes.total,firstHealth.probes.passed+firstHealth.probes.failed);
+  assert.equal(firstHealth.probes.successRate,Math.round(firstHealth.probes.passed/firstHealth.probes.total*1000)/10);
+  assert.ok(firstHealth.probes.averageMs!==null);
+  assert.ok(firstHealth.probes.lastAt);
+  assert.equal(firstHealth.traffic.settled,6);
+  assert.equal(firstHealth.traffic.requests,6);
+  assert.equal(firstHealth.traffic.chargedMicros,'24');
+  assert.ok(firstHealth.traffic.averageMs!==null);
+  assert.equal(firstHealth.traffic.timedRequests,6);
+  const expiringHealth = sevenDays.items.find(item=>item.id===expiring.data.id);
+  assert.equal(expiringHealth.enabled,false);
+  assert.ok(expiringHealth.probes.failed>=1);
+  assert.equal(expiringHealth.probes.lastStatus,'auth_failed');
+  assert.equal(expiringHealth.traffic.requests,0);
+  const standbyHealth = sevenDays.items.find(item=>item.id===standby.data.id);
+  assert.equal(standbyHealth.enabled,false);
+  assert.ok(standbyHealth.probes.passed>=1);
+  const dayTotals = sevenDays.series.reduce((total,day)=>({requests:total.requests+day.requests,charged:total.charged+BigInt(day.chargedMicros),
+    probesPassed:total.probesPassed+day.probesPassed,probesFailed:total.probesFailed+day.probesFailed}),
+    {requests:0,charged:0n,probesPassed:0,probesFailed:0});
+  const channelTraffic = sevenDays.items.reduce((total,item)=>total+item.traffic.requests,0);
+  assert.equal(dayTotals.requests,channelTraffic);
+  assert.equal(dayTotals.charged,24n);
+  assert.equal(dayTotals.probesPassed,sevenDays.items.reduce((n,item)=>n+item.probes.passed,0));
+  assert.equal(dayTotals.probesFailed,sevenDays.items.reduce((n,item)=>n+item.probes.failed,0));
+  assert.equal((await patrol({scope:'enabled'},userCookie)).status,403);
+  assert.equal((await patrol({scope:'enabled'},operatorCookie)).status,403);
+  assert.equal((await patrol({scope:'enabled'},noRecent)).status,403);
+  assert.equal((await patrol({scope:'enabled'},noRecent)).data.error.code,'admin_recent_auth_required');
+  assert.equal((await patrol({scope:'everything'})).status,400);
+  // Enabled-scope patrol only checks live channels and passes the active Primary route.
+  const enabledPatrol = await patrol({scope:'enabled'});
+  assert.equal(enabledPatrol.status,200);
+  assert.equal(enabledPatrol.data.scope,'enabled');
+  assert.deepEqual(enabledPatrol.data.items.map(item=>item.id),[first.data.id]);
+  assert.equal(enabledPatrol.data.summary.total,1);
+  assert.equal(enabledPatrol.data.summary.succeeded,1);
+  assert.equal(enabledPatrol.data.items[0].ok,true);
+  assert.equal(enabledPatrol.data.items[0].status,'passed');
+  assert.equal(enabledPatrol.data.items[0].versionId,oldVersion);
+  assert.match(enabledPatrol.data.items[0].message,/1 \/ 1/);
+  // Full patrol also checks drafts and disabled channels, reporting failures per channel and continuing.
+  const auditCount = async()=> withDatabaseOwner(async()=>{
+    const {rows:[row]} = await database.query(`SELECT count(*)::int AS n FROM gateway.admin_audit_events
+      WHERE action IN ('channel.probe_started','channel.probe_finished') AND actor_user_id=$1`,[owner]);
+    return row.n;
+  });
+  const beforeAudit = await auditCount();
+  const fullPatrol = await patrol({scope:'all'});
+  assert.equal(fullPatrol.status,200);
+  const byPatrolId = new Map(fullPatrol.data.items.map(item=>[item.id,item]));
+  assert.equal(fullPatrol.data.summary.total,fullPatrol.data.items.length);
+  assert.equal(fullPatrol.data.summary.succeeded+fullPatrol.data.summary.failed,fullPatrol.data.summary.total);
+  assert.equal(fullPatrol.data.items.find(item=>item.id===first.data.id)?.ok,true);
+  const taggedPatrol = fullPatrol.data.items.find(item=>item.id===tagged.data.id);
+  assert.equal(taggedPatrol.ok,true);
+  assert.equal(taggedPatrol.status,'passed');
+  assert.ok(taggedPatrol.versionId);
+  const expiringPatrol = fullPatrol.data.items.find(item=>item.id===expiring.data.id);
+  assert.equal(expiringPatrol.ok,false);
+  assert.equal(expiringPatrol.status,'auth_failed');
+  assert.match(expiringPatrol.message,/第 1 项连接测试未通过/);
+  assert.equal(byPatrolId.get(standby.data.id)?.ok,true);
+  assert.equal(byPatrolId.get(standby.data.id)?.status,'passed');
+  const afterAudit = await auditCount();
+  assert.ok(afterAudit>=beforeAudit+2);
+  const patrolProbes = await withDatabaseOwner(()=>database.query(`SELECT count(*)::int AS n FROM gateway.channel_probes
+    WHERE version_id=$1 AND status='passed'`,[tagged.data.versionId]));
+  assert.ok(patrolProbes.rows[0].n>=1);
+  const afterPatrol = (await health('days=7&tz=UTC')).data;
+  assert.ok((afterPatrol.items.find(item=>item.id===tagged.data.id)?.probes.total??0)>=1);
+  assert.equal(afterPatrol.items.find(item=>item.id===tagged.data.id)?.probes.lastStatus,'passed');
   if(process.env.OPENTOKEN_PLAYWRIGHT_MODULE){
     const {chromium}=await import(process.env.OPENTOKEN_PLAYWRIGHT_MODULE);
     const {verifyChannelForm}=await import('./channel-browser.mjs');
@@ -2194,7 +2299,7 @@ test('admin navigation on each module matches the current role and page', async(
   await changeAdminRole(owner,'system_admin','initial_setup');
   await changeAdminRole(staff,'operator');
   await changeAdminRole(auditStaff,'auditor');
-  const all = ['/admin/channels','/admin/models','/admin/users','/admin/model-discount','/admin/invoices','/admin','/admin/login-logs','/admin/operation-logs','/admin/settings'];
+  const all = ['/admin/channels','/admin/monitor','/admin/models','/admin/users','/admin/model-discount','/admin/invoices','/admin','/admin/login-logs','/admin/operation-logs','/admin/settings'];
   for (const [email,visible] of [
     ['owner@example.test',all],
     ['staff@example.test',all.filter(path=>!['/admin/login-logs','/admin/invoices'].includes(path))],

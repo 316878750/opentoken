@@ -8,6 +8,13 @@
 - 界面：列表勾选渠道与当前页全选，批量操作栏显示已选数量，确认抽屉展示动作与范围，结果以汇总文案与失败明细展示。复用既有审计动作与脱敏字段，未新增迁移。
 - 验收：隔离环境 `npm run build` 通过，`npm test` 101/101 通过（含新增批量与标签断言）。Playwright 浏览器检查仍按 `OPENTOKEN_PLAYWRIGHT_MODULE` 条件执行，本次未在浏览器中实跑。
 
+**2026 年 12 月 18 日 · 隔离验证（未部署正式站）· 渠道管理补强 2/3：渠道健康度与全站巡检。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md) · [渠道状态页](https://opentoken-pilot.onrender.com/admin/monitor)（待发布）
+
+- 新增 `GET /api/admin/channels/health?days=7|15|30&tz=`：系统管理员与运营可读，返回 `{days,timeZone,asOf,fromDay,throughDay,canPatrol,series,items}`。按站点或传入 IANA 时区归日，用 `generate_series` 补齐 7/15/30 天；`series` 给出每日探针通过/失败、请求数、已结算/已释放/待核对、实际扣费、平均响应时间；`items` 按渠道汇总区间内全部版本的探针（总数、通过、失败、成功率、平均耗时、最近状态/时间/耗时）与带 `channel_version_id` 的流量。
+- 新增 `POST /api/admin/channels/patrol`：仅系统管理员且需最近一次管理员登录，`{scope:'enabled'|'all'}` 默认 `enabled`。逐渠道巡检当前版本（启用取生效版本，否则草稿）的全部绑定，复用单绑定探针流程与既有 `channel.probe_started/finished` 审计；某渠道首个绑定未通过即停止该渠道，单项失败不中断同批其他渠道，返回 `{scope,items:[{id,name,ok,status,message,versionId}],summary}`。复用既有表、视图与审计函数，未新增迁移。
+- 界面：新增后台「渠道状态」页 `/admin/monitor`，含 7/15/30 天切换、图表指标选择、15 秒自动刷新与倒计时（可暂停）、指标卡、按日条形图与明细表、渠道健康度表；系统管理员可打开确认抽屉选择巡检范围并执行全站巡检，结果与失败明细展示在页面。运营只读，审计员不可进入。后台导航增至 10 页，登录 redirect 白名单同步。
+- 验收：隔离环境 `npm run build` 通过，`npm test` 全量通过（含新增健康度权限/校验/日期补齐/聚合断言、巡检权限/范围/结果与审计计数断言、10 页导航断言）。Playwright 浏览器检查仍按 `OPENTOKEN_PLAYWRIGHT_MODULE` 条件执行，本次未在浏览器中实跑。
+
 **2026 年 12 月 14 日复验 · 管理员「分组与模型定价设置」与统一工作台已上线 Render 正式试点。** 8.3 继续暂停。[管理员工作流与示例](admin-workflows.md) · [功能矩阵](features.csv)
 
 [发布提交 86b33b0](https://github.com/316878750/opentoken/commit/86b33b0de43c3042fe6e36005d91a7241f2a4d4f) · [系统设置](https://opentoken-pilot.onrender.com/admin/settings) → 分组与模型定价设置

@@ -7,6 +7,7 @@ import './admin.css';
 
 const modules = [
   ['/admin/channels','渠道管理','M3 5h18v5H3zM3 14h18v5H3zM6 7.5h1M6 16.5h1'],
+  ['/admin/monitor','渠道状态','M3 12h4l3-8 4 16 3-8h4'],
   ['/admin/models','模型管理','M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10'],
   ['/admin/users','用户管理','M15 21v-2a6 6 0 0 0-12 0v2M9 3a4 4 0 1 0 .01 0M16 4q6 3 0 7M17 14q5 1 4 7'],
   ['/admin/model-discount','模型折扣','M4 20 20 4M7 3a3 3 0 1 0 .01 0M17 15a3 3 0 1 0 .01 0'],

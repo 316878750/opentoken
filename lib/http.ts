@@ -6,8 +6,8 @@ import { readPricing,writePricing,pricingInput } from './admin-pricing';
 import { readSettings, settingsChange, settingsPage, writeSettings, siteDisplay } from './admin-settings';
 import { adminAccess, hasRecentAdminAuth, recordLoginEvent, setRecentAdminAuth } from './admin';
 import { issueAdminRedeem, listAdminRedeem, voidAdminRedeem } from './admin-redeem';
-import { channelDraftInput, channelBulkInput, channelProbeInput, channelDisableInput, channelPublishInput, bulkChannels, changeChannel,
-  credentialInput,discoveryInput,registerCredential,discoverModels,listChannels, probeChannel, saveChannel } from './admin-channels';
+import { channelDraftInput, channelBulkInput, channelPatrolInput, channelProbeInput, channelDisableInput, channelPublishInput, bulkChannels, changeChannel,
+  channelHealth, patrolChannels, credentialInput,discoveryInput,registerCredential,discoverModels,listChannels, probeChannel, saveChannel } from './admin-channels';
 import { listAdminModels, modelAdminInput, writeAdminModel } from './admin-models';
 import { listAdminLogs, loginLogFilter, operationLogFilter } from './admin-logs';
 import { inviteAdminUser, listAdminUsers, userChangeInput, userInviteInput, userListInput, writeAdminUser } from './admin-users';
@@ -248,6 +248,13 @@ export async function handle(req: NextRequest) {
       return json({id,requestId},status,requestId);
     }
     if (route === 'GET /api/admin/channels') return json(await listChannels(user));
+    if (route === 'GET /api/admin/channels/health') {
+      const days = parse(z.enum(['7','15','30']),req.nextUrl.searchParams.get('days') ?? '7');
+      return json(await channelHealth(user,await timeZone(req.nextUrl.searchParams),Number(days) as 7|15|30));
+    }
+    if (route === 'POST /api/admin/channels/patrol') {
+      return json(await patrolChannels(user,parse(channelPatrolInput,await body(req)),hasRecentAdminAuth(req,token)));
+    }
     if (route === 'POST /api/admin/channels/bulk') return json(await bulkChannels(user,parse(channelBulkInput,await body(req)),hasRecentAdminAuth(req,token)));
     if (route === 'POST /api/admin/channels/credentials') return json(await registerCredential(user,parse(credentialInput,await body(req)),hasRecentAdminAuth(req,token)),201);
     if (route === 'POST /api/admin/channels/discover') return json(await discoverModels(user,parse(discoveryInput,await body(req))));

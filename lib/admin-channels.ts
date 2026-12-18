@@ -41,7 +41,20 @@ export const channelBulkInput = z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('enable'),channelIds:z.array(z.uuid()).min(1).max(20),reason:reasonSchema}),
   z.strictObject({action:z.literal('disable'),channelIds:z.array(z.uuid()).min(1).max(20),reason:reasonSchema}),
 ]);
+export const channelPatrolInput = z.strictObject({scope:z.enum(['all','enabled']).default('enabled')});
 export type ChannelBulkResult = {id:string;name:string|null;ok:boolean;status:string;message:string;passed?:number;total?:number};
+export type ChannelPatrolResult = {id:string;name:string;ok:boolean;status:string;message:string;versionId:string|null};
+export type ChannelPatrol = {scope:'all'|'enabled';items:ChannelPatrolResult[];
+  summary:{total:number;succeeded:number;failed:number}};
+export type ChannelHealthDay = {date:string;probesPassed:number;probesFailed:number;requests:number;settled:number;
+  released:number;review:number;chargedMicros:string;averageMs:number|null};
+export type ChannelHealthItem = {id:string;name:string;enabled:boolean;versionId:string|null;
+  probes:{total:number;passed:number;failed:number;successRate:number|null;averageMs:number|null;
+    lastStatus:string|null;lastAt:string|null;lastElapsedMs:number|null};
+  traffic:{requests:number;settled:number;released:number;review:number;chargedMicros:string;
+    averageMs:number|null;timedRequests:number}};
+export type ChannelHealth = {days:7|15|30;timeZone:string;asOf:string;fromDay:string;throughDay:string;
+  canPatrol:boolean;series:ChannelHealthDay[];items:ChannelHealthItem[]};
 
 type Draft = z.infer<typeof channelDraftInput>;
 type Config = Omit<Draft,'name'|'credentialRef'>;
@@ -406,6 +419,161 @@ export async function probeChannel(userId:string,channelId:string,{versionId,bin
     await audit(tx,userId,requestId,'probe_finished',status,{channelId,versionId,probeId,binding:index,elapsedMs},status==='passed'?'success':'denied');
   });
   return {probeId,status,elapsedMs,requestId,disabled,hint};
+}
+
+export async function patrolChannels(userId:string,input:z.infer<typeof channelPatrolInput>,recent:boolean) {
+  const role = await adminRole(userId);
+  if (role!=='system_admin') throw new Fault(403,'channel_forbidden','当前账号没有渠道管理权限。');
+  if (!recent) throw new Fault(403,'admin_recent_auth_required','请重新登录后再执行全站巡检。');
+  const {db} = await store();
+  const {rows:channels} = await db.query<{id:string;enabled:boolean;draft_version_id:string|null;active_version_id:string|null;name:string|null}>(
+    `SELECT c.id,c.enabled,c.draft_version_id,c.active_version_id,coalesce(v.name,c.id::text) AS name FROM gateway.channels c
+     LEFT JOIN gateway.channel_versions v ON v.id=coalesce(CASE WHEN c.enabled THEN c.active_version_id END,c.draft_version_id)
+     ${input.scope==='enabled'?'WHERE c.enabled':''} ORDER BY c.created_at DESC,c.id DESC`);
+  const items:ChannelPatrolResult[] = [];
+  for (const channel of channels) {
+    const name = channel.name ?? channel.id;
+    const versionId = channel.enabled && channel.active_version_id ? channel.active_version_id : channel.draft_version_id;
+    if (!versionId) { items.push({id:channel.id,name,ok:false,status:'channel_binding_required',message:'该渠道没有可巡检的版本。',versionId:null}); continue; }
+    let result:ChannelPatrolResult;
+    try {
+      const {rows:[version]} = await db.query<Version>('SELECT * FROM gateway.channel_versions WHERE channel_id=$1 AND id=$2',[channel.id,versionId]);
+      const bindings = version.config.bindings;
+      if (!bindings.length) { items.push({id:channel.id,name,ok:false,status:'channel_binding_required',message:'至少绑定一个模型与分组。',versionId}); continue; }
+      const registry = await channelCredentials(db);
+      if (!registry.some(entry=>entry.ref===version.credential_ref && entry.fingerprint===version.credential_fingerprint)) {
+        throw new Fault(409,'channel_credential_changed','原密钥引用已缺失、撤销或变更，请建立新版本。');
+      }
+      let passed = 0;
+      let failure:ChannelPatrolResult|null = null;
+      for (const [index] of bindings.entries()) {
+        try {
+          const probe = await probeChannel(userId,channel.id,{versionId:version.id,binding:index});
+          if (probe.status!=='passed') {
+            failure = {id:channel.id,name,ok:false,status:probe.status,versionId,
+              message:`第 ${index+1} 项连接测试未通过（${probe.status}），已停止。`};
+            break;
+          }
+          passed++;
+        } catch (error) {
+          if (!(error instanceof Fault)) throw error;
+          failure = {id:channel.id,name,ok:false,status:error.code,versionId,message:error.message};
+          break;
+        }
+      }
+      result = failure ?? {id:channel.id,name,ok:true,status:'passed',versionId,
+        message:`巡检通过，${passed} / ${bindings.length} 项绑定全部通过。`};
+    } catch (error) {
+      if (!(error instanceof Fault)) throw error;
+      result = {id:channel.id,name,ok:false,status:error.code,versionId,message:error.message};
+    }
+    items.push(result);
+  }
+  return {scope:input.scope,items,summary:{total:items.length,succeeded:items.filter(item=>item.ok).length,
+    failed:items.filter(item=>!item.ok).length}} satisfies ChannelPatrol;
+}
+
+export async function channelHealth(userId:string,tz:string,days:7|15|30):Promise<ChannelHealth> {
+  const role = await adminRole(userId);
+  if (role!=='system_admin' && role!=='operator') throw new Fault(403,'channel_forbidden','当前账号没有渠道查看权限。');
+  const canPatrol = role==='system_admin';
+  const {db} = await store();
+  const {rows:[bounds]} = await db.query<{today:string;firstDay:string}>(
+    `SELECT to_char((now() AT TIME ZONE $1)::date,'YYYY-MM-DD') AS today,
+      to_char((now() AT TIME ZONE $1)::date - ($2::int - 1),'YYYY-MM-DD') AS "firstDay"`,[tz,days]);
+  const {rows:probeSeries} = await db.query<{date:string;passed:number;failed:number}>(
+    `WITH bounds AS (SELECT $2::date AS today),
+     totals AS (SELECT (started_at AT TIME ZONE $1)::date AS day,
+       count(*) FILTER (WHERE status='passed')::int AS passed,
+       count(*) FILTER (WHERE status NOT IN ('passed','pending'))::int AS failed
+       FROM gateway.channel_probes CROSS JOIN bounds
+       WHERE started_at >= ((today - ($3::int - 1))::timestamp AT TIME ZONE $1)
+         AND started_at < ((today + 1)::timestamp AT TIME ZONE $1)
+       GROUP BY 1)
+     SELECT to_char(bounds.today - ($3::int - 1) + dates.day_offset,'YYYY-MM-DD') AS date,
+       coalesce(totals.passed,0) AS passed,coalesce(totals.failed,0) AS failed
+     FROM bounds CROSS JOIN generate_series(0,$3::int - 1) AS dates(day_offset)
+     LEFT JOIN totals ON totals.day=bounds.today - ($3::int - 1) + dates.day_offset
+     ORDER BY dates.day_offset`,[tz,bounds.today,days]);
+  const {rows:usageSeries} = await db.query<{date:string;requests:number;settled:number;released:number;review:number;charged:string;averageMs:number|null}>(
+    `WITH bounds AS (SELECT $2::date AS today),
+     totals AS (SELECT (created_at AT TIME ZONE $1)::date AS day,count(*)::int AS requests,
+       count(*) FILTER (WHERE status='settled')::int AS settled,count(*) FILTER (WHERE status='released')::int AS released,
+       count(*) FILTER (WHERE status='review')::int AS review,
+       coalesce(sum(charged_micros) FILTER (WHERE status='settled'),0)::text AS charged,
+       avg(duration_ms) FILTER (WHERE status='settled')::float8 AS latency
+       FROM gateway.usage_requests CROSS JOIN bounds
+       WHERE channel_version_id IS NOT NULL
+         AND created_at >= ((today - ($3::int - 1))::timestamp AT TIME ZONE $1)
+         AND created_at < ((today + 1)::timestamp AT TIME ZONE $1)
+       GROUP BY 1)
+     SELECT to_char(bounds.today - ($3::int - 1) + dates.day_offset,'YYYY-MM-DD') AS date,
+       coalesce(totals.requests,0) AS requests,coalesce(totals.settled,0) AS settled,coalesce(totals.released,0) AS released,
+       coalesce(totals.review,0) AS review,coalesce(totals.charged,'0') AS charged,totals.latency AS "averageMs"
+     FROM bounds CROSS JOIN generate_series(0,$3::int - 1) AS dates(day_offset)
+     LEFT JOIN totals ON totals.day=bounds.today - ($3::int - 1) + dates.day_offset
+     ORDER BY dates.day_offset`,[tz,bounds.today,days]);
+  const usageByDay = new Map(usageSeries.map(row=>[row.date,row]));
+  const series:ChannelHealthDay[] = probeSeries.map(row=>{
+    const usage = usageByDay.get(row.date);
+    return {date:row.date,probesPassed:row.passed,probesFailed:row.failed,requests:usage?.requests??0,settled:usage?.settled??0,
+      released:usage?.released??0,review:usage?.review??0,chargedMicros:usage?.charged??'0',averageMs:usage?.averageMs??null};
+  });
+  const {rows:channels} = await db.query<{id:string;name:string;enabled:boolean;version_id:string|null}>(
+    `SELECT c.id,coalesce(v.name,c.id::text) AS name,c.enabled,
+      coalesce(CASE WHEN c.enabled THEN c.active_version_id END,c.draft_version_id) AS version_id
+     FROM gateway.channels c LEFT JOIN gateway.channel_versions v
+       ON v.id=coalesce(CASE WHEN c.enabled THEN c.active_version_id END,c.draft_version_id)
+     ORDER BY c.created_at DESC,c.id DESC`);
+  const {rows:items} = await db.query<{channel_id:string;version_id:string|null;
+    probes_total:number;probes_passed:number;probes_failed:number;probes_avg:number|null;
+    last_status:string|null;last_at:Date|string|null;last_elapsed:number|null;
+    requests:number;settled:number;released:number;review:number;charged:string;traffic_avg:number|null;timed:number}>(`
+    SELECT c.id AS channel_id,coalesce(CASE WHEN c.enabled THEN c.active_version_id END,c.draft_version_id) AS version_id,
+      coalesce(p.total,0) AS probes_total,coalesce(p.passed,0) AS probes_passed,coalesce(p.failed,0) AS probes_failed,p.avg AS probes_avg,
+      latest.status AS last_status,latest.started_at AS last_at,latest.elapsed_ms AS last_elapsed,
+      coalesce(u.requests,0) AS requests,coalesce(u.settled,0) AS settled,coalesce(u.released,0) AS released,coalesce(u.review,0) AS review,
+      coalesce(u.charged,'0') AS charged,u.avg AS traffic_avg,coalesce(u.timed,0) AS timed
+    FROM gateway.channels c
+    LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE p.status<>'pending')::int AS total,
+      count(*) FILTER (WHERE p.status='passed')::int AS passed,
+      count(*) FILTER (WHERE p.status NOT IN ('passed','pending'))::int AS failed,
+      avg(p.elapsed_ms) FILTER (WHERE p.status<>'pending')::float8 AS avg
+      FROM gateway.channel_probes p JOIN gateway.channel_versions v ON v.id=p.version_id
+      WHERE v.channel_id=c.id AND p.started_at >= (($2::date - ($3::int - 1))::timestamp AT TIME ZONE $1)
+        AND p.started_at < (($2::date + 1)::timestamp AT TIME ZONE $1)) p ON true
+    LEFT JOIN LATERAL (SELECT p.status,p.started_at,p.elapsed_ms FROM gateway.channel_probes p
+      JOIN gateway.channel_versions v ON v.id=p.version_id
+      WHERE v.channel_id=c.id AND p.started_at >= (($2::date - ($3::int - 1))::timestamp AT TIME ZONE $1)
+        AND p.started_at < (($2::date + 1)::timestamp AT TIME ZONE $1)
+      ORDER BY p.started_at DESC,p.id DESC LIMIT 1) latest ON true
+    LEFT JOIN LATERAL (SELECT count(*)::int AS requests,
+      count(*) FILTER (WHERE u.status='settled')::int AS settled,count(*) FILTER (WHERE u.status='released')::int AS released,
+      count(*) FILTER (WHERE u.status='review')::int AS review,
+      coalesce(sum(u.charged_micros) FILTER (WHERE u.status='settled'),0)::text AS charged,
+      avg(u.duration_ms) FILTER (WHERE u.status='settled')::float8 AS avg,
+      count(u.duration_ms) FILTER (WHERE u.status='settled')::int AS timed
+      FROM gateway.usage_requests u JOIN gateway.channel_versions v ON v.id=u.channel_version_id
+      WHERE v.channel_id=c.id AND u.created_at >= (($2::date - ($3::int - 1))::timestamp AT TIME ZONE $1)
+        AND u.created_at < (($2::date + 1)::timestamp AT TIME ZONE $1)) u ON true
+    ORDER BY c.created_at DESC,c.id DESC`,[tz,bounds.today,days]);
+  const byChannel = new Map(items.map(row=>[row.channel_id,row]));
+  return {days,timeZone:tz,asOf:new Date().toISOString(),fromDay:bounds.firstDay,throughDay:bounds.today,canPatrol,series,
+    items:channels.map(channel=>{
+      const row = byChannel.get(channel.id);
+      const total = row?.probes_total??0;
+      const round = (value:unknown) => value===null||value===undefined ? null : Math.round(Number(value));
+      return {id:channel.id,name:channel.name,enabled:channel.enabled,versionId:row?.version_id??channel.version_id,
+        probes:{total,passed:row?.probes_passed??0,failed:row?.probes_failed??0,
+          successRate:total ? Math.round((Number(row!.probes_passed)/total)*1000)/10 : null,
+          averageMs:round(row?.probes_avg),
+          lastStatus:row?.last_status??null,
+          lastAt:row?.last_at instanceof Date ? row.last_at.toISOString() : row?.last_at??null,
+          lastElapsedMs:round(row?.last_elapsed)},
+        traffic:{requests:row?.requests??0,settled:row?.settled??0,released:row?.released??0,review:row?.review??0,
+          chargedMicros:row?.charged!=null ? String(row.charged) : '0',averageMs:round(row?.traffic_avg),
+          timedRequests:row?.timed??0}};
+    })};
 }
 
 export async function changeChannel(userId:string,channelId:string,action:'enable'|'disable'|'rollback',reason:string,

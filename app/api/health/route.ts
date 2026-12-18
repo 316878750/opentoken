@@ -23,6 +23,8 @@ async function checkDatabase() {
     has_function_privilege(to_regprocedure('gateway.admin_role_for(uuid)'),'EXECUTE') AND
     has_function_privilege(to_regprocedure('gateway.authorize_admin(uuid,uuid,text)'),'EXECUTE') AND
     has_table_privilege(to_regclass('gateway.channel_runtime_routes'),'SELECT') AND
+    has_table_privilege(to_regclass('gateway.channel_failover'),'SELECT,INSERT,UPDATE') AND
+    has_column_privilege(to_regclass('gateway.channel_runtime_routes'),'cooldown_until','SELECT') AND
     has_column_privilege(to_regclass('gateway.models'),'admin_managed','SELECT') AND
     has_column_privilege(to_regclass('gateway.channel_probes'),'cache_usage_verified','UPDATE') AND
     has_function_privilege(to_regprocedure('gateway.group_terms(uuid)'),'EXECUTE') AND

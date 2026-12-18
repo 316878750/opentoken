@@ -6,7 +6,7 @@ export function Advanced({data,editing,draft,setDraft}:{data:ChannelData;editing
         <h2>高级设置</h2>
         <label>渠道标签<input maxLength={48} value={draft.tag??''} onChange={e=>setDraft({...draft,tag:e.target.value})}/></label>
         <label>备注<input maxLength={300} value={draft.notes??''} onChange={e=>setDraft({...draft,notes:e.target.value})}/></label>
-        <p>可提前配置策略。当前运行模式为单路由。</p>
+        <p>优先级与权重对已发布渠道即时生效：同一模型与分组仅在最高可用优先级内按权重分流。自动切换在渠道连续失败达到阈值后让其进入冷却，并把后续请求切换给候选渠道；自动上线策略仅保存配置，尚未自动上架。</p>
         <div className="filters"><label>优先级<input type="number" min={0} max={1000} value={policy.priority}
           onChange={e=>setDraft({...draft,policy:{...policy,priority:Number(e.target.value)}})}/></label>
           <label>流量权重<input type="number" min={1} max={100} value={policy.weight}

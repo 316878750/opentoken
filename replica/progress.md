@@ -1,5 +1,13 @@
 # OpenToken 开发进度表
 
+**2026 年 12 月 18 日 · 隔离验证（未部署正式站）· 渠道管理补强 4/4：权重分流与自动切换运行时生效。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md)
+
+- 迁移 `021-channel-routing.sql`：`channel_routes` 主键改为 `(channel_id,model_id,group_id)` 并新增 `(model_id,group_id)` 索引；新增 `channel_failover(channel_id,model_id,group_id,consecutive_failures,cooldown_until,last_failure_at,last_success_at,updated_at)`（`opentoken_app` 仅 SELECT/INSERT/UPDATE）；`channel_runtime_routes` 视图追加优先级、权重、自动切换与冷却字段；审计白名单加入 `channel.failover`（`failover_opened`/`failover_cleared`）与 `threshold`/`cooldownSeconds`/`failures`；`admin_write_model` 兼容每个模型与分组多条生效路由。`scripts/database.mjs`、`scripts/backup.mjs`、`tests/backup.test.mjs` 与 `/api/health` 同步到 021。
+- 新增 `lib/channel-routing.ts` 纯函数：仅纳入已启用、当前绑定、无冷却且满足流式要求的渠道路由；被另一个已启用自动切换路由指定为候选的渠道保留，不参与常规分流，仅在其主路由不可用或冷却时成为候选；在最高可用优先级内按权重（`1–100`）选择一个渠道，渠道 ID 排序作为稳定平局规则。`UpstreamError` 记录上游 HTTP 状态，400/413/422 与 `unverified` 不计入自动切换，其余（含超时、网络错误、401/403/429/5xx）计入。
+- 网关运行时 `lib/gateway.ts`：`catalog` 与 `/v1/models` 对同一模型分组去重，流式能力按任一渠道路由合并；`prepareCompletion` 读取全部候选并固定选中渠道、费率与 `upstream_model` 快照写入 `usage_requests`，无可用候选时 400 `stream_not_supported` 或 503 `channel_unavailable`；`finishCompletion` 在失败时累加 `channel_failover`，达到阈值（默认 3）后写入冷却时间（默认 60 秒）并记录审计，成功时清零失败次数并清除冷却。已派发请求继续按原路由结算，结果不明时沿用原核对流程。
+- 管理接口与界面：移除 `channel_route_conflict` 拦截，启用/回退/批量启用允许同一模型与分组由多个已启用渠道共同服务；`listChannels` 返回 `policyExecution:'weighted_failover'`；模型目录 `bindings` 返回每个分组的 `channels` 与 `effectiveChannels`。渠道管理、渠道列表、渠道状态与模型管理文案更新为权重分流与自动切换运行时说明，启用确认页提示共享组合与候选关系。自动上线策略（`autoPublishModels`/`autoPublishGroup`/`discoveryIntervalMinutes`）仍仅保存配置，不自动上架。
+- 验收：隔离环境 `npx tsc --noEmit`、`npm run build` 通过；新增 `tests/channel-routing.test.mjs` 覆盖优先级档、按权重分布、候选保留/冷却切换/恢复、失败计数与阈值、4xx 与未确认不计入；`tests/openai-fixture.mjs` 增加 `managed-fail`（503）与 `managed-reject`（400）场景；`tests/loop.test.mjs` 新增权重分流、候选保留、3 次失败冷却切换、冷却期间 503、冷却到期恢复与审计事件断言，并更新旧单路由断言。`npm test` 全量 106/106 通过。Playwright 浏览器检查仍按 `OPENTOKEN_PLAYWRIGHT_MODULE` 条件执行，本次未在浏览器中实跑。
+
 **2026 年 12 月 18 日 · 隔离验证（未部署正式站）· 渠道管理补强 3/3：模型展示端点完整接入地址与复制。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md)
 
 - 新增 `lib/display-endpoints.ts`：`isEndpointPath`/`endpointPath` 允许 `/v1/…` 相对路径（与原正则一致）或 `https://` 完整接入地址（最长 400 字符，拒绝空白、`..`、`//`、`http:`、查询参数、片段、账号信息与非常规序列化），`displayEndpointUrl` 对相对路径按站点 origin 补全。`lib/admin-directory.ts` 的 `display.endpoints[].path` 改用该 schema，接口不新增字段、不新增迁移。
@@ -12,7 +20,7 @@
 
 - 渠道列表新增按标签筛选与顶部标签聚合计数（按渠道当前生效版本，无则草稿版本统计）。标签筛选与原有类型、状态、模型、分组、文本搜索组合生效。
 - 新增 `POST /api/admin/channels/bulk`：仅系统管理员可用；批量测试/启用/停用单次最多 20 个渠道，启用与停用需要最近一次管理员登录并填写变更原因，原因同样过敏感文本检查。
-- 逐项独立执行并返回 `{action, items:[{id,name,ok,status,message,passed?,total?}], summary:{total,succeeded,failed}}`。重复 ID 标记 `duplicate`，不存在的渠道标记 `channel_not_found`，单项失败不中断同批其他渠道。批量测试复用草稿版本逐绑定向导发送真实请求，遇首个未通过绑定即停止该渠道；批量启用复用各渠道当前草稿并拦截路由冲突（`channel_route_conflict`）；批量停用沿用独立停用逻辑。
+- 逐项独立执行并返回 `{action, items:[{id,name,ok,status,message,passed?,total?}], summary:{total,succeeded,failed}}`。重复 ID 标记 `duplicate`，不存在的渠道标记 `channel_not_found`，单项失败不中断同批其他渠道。批量测试复用草稿版本逐绑定向导发送真实请求，遇首个未通过绑定即停止该渠道；批量启用复用各渠道当前草稿并允许同一模型与分组由多个已启用渠道共同服务（按优先级与权重分流）；批量停用沿用独立停用逻辑。
 - 界面：列表勾选渠道与当前页全选，批量操作栏显示已选数量，确认抽屉展示动作与范围，结果以汇总文案与失败明细展示。复用既有审计动作与脱敏字段，未新增迁移。
 - 验收：隔离环境 `npm run build` 通过，`npm test` 101/101 通过（含新增批量与标签断言）。Playwright 浏览器检查仍按 `OPENTOKEN_PLAYWRIGHT_MODULE` 条件执行，本次未在浏览器中实跑。
 
@@ -128,7 +136,7 @@
 | 8.3 小范围付费试点 | 暂停在正式收款接入前 | 首轮范围已确认为一个已验证账号。开发分支已准备白名单、默认关闭的结账开关和只读预检。正式白名单尚未启用，真实收款未开放。 | [`fcee122`](https://github.com/316878750/opentoken/commit/fcee1221134d05b4b6fd4817c3b20e0548965694) |
 | 9.1 管理员入口、角色与审计 | 已上线 | 验证普通用户和有效 API 密钥无法进入后台，同一会话撤权后下一次请求即被拒绝。登录与管理员审计记录已核对。[验收详情](stage9.md#91-运行与验收) | [`1ceb5ab`](https://github.com/316878750/opentoken/commit/1ceb5ab665a4801700eefa5967cacacc43880cbe) |
 | 9.2 兑换码管理 | 已上线 | 已验收后台签发、查询、作废与一次性明文。运营按单码和 UTC 日限额管控。并发或重复核销仅产生一笔入账，与钱包流水和审计一致。[验收详情](stage9.md#92-兑换码管理) | [`3b6d066`](https://github.com/316878750/opentoken/commit/3b6d0663a0da4d62fc266def08696ea34a2521d1) |
-| 9.3 渠道管理与模型绑定 | 已上线，生产密钥引用已验证 | 正式后台已选中 `zerocode-primary`。新增、测试、启停、轮换、回退与账务核对通过隔离验收。权重、自动切换及自动上线策略支持配置，运行采用单路由。[模块验收](stage9.md#93-渠道管理与模型绑定) · [生产验证](deploy.md#渠道密钥引用与邀请签发) | [`f3ce7b5`](https://github.com/316878750/opentoken/commit/f3ce7b5399daee6190da447462f06dcfd3cdda17) |
+| 9.3 渠道管理与模型绑定 | 已上线，生产密钥引用已验证 | 正式后台已选中 `zerocode-primary`。新增、测试、启停、轮换、回退与账务核对通过隔离验收。优先级与权重分流、自动切换已在隔离环境运行时生效（迁移 021）；自动上线策略仍仅保存配置。正式库尚未执行迁移 021。[模块验收](stage9.md#93-渠道管理与模型绑定) · [生产验证](deploy.md#渠道密钥引用与邀请签发) | [`f3ce7b5`](https://github.com/316878750/opentoken/commit/f3ce7b5399daee6190da447462f06dcfd3cdda17) |
 | 9.3 模型与费率管理 | 已上线 | 新建模型、模型上下架、分组启停、版本化费率及变更审计。已核对并发发布、调价前后预占与扣费、旧渠道接管和缓存用量校验。[验收详情](stage9.md#模型与费率管理) | [`f64bf70`](https://github.com/316878750/opentoken/commit/f64bf7081484afb6eb18ae44449e02904e6fa0b5) |
 | 9.4 用户管理 | 已上线，正式邀请签发已验证 | 正式后台已签发一次邀请，待接受账号与成功审计记录一致。分页查询、运营脱敏、钱包摘要、停用恢复、角色变更、并发权限保护及在途结算已通过模块验收。[模块验收](stage9.md#94-用户管理) · [生产验证](deploy.md#渠道密钥引用与邀请签发) | [`31cd7bd`](https://github.com/316878750/opentoken/commit/31cd7bdc88b657194076d95296f27f95056ddf4c) |
 | 9.4 补充 · 删除用户 | 已上线 | 仅系统管理员可删除，须确认用户 ID 和填写原因。删除撤销访问、密钥和角色，保留订单与账本。已核对在途结算、并发删除、审计回滚及 Stripe 未结账拦截。[验收详情](stage9.md#删除账号) | [`1f95d5a`](https://github.com/316878750/opentoken/commit/1f95d5a93b0b5521a2183486dc82e2f7ab3ab831) |

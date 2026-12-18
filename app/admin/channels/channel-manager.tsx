@@ -28,7 +28,7 @@ type Version = Options & {id:string;name:string;type:string;bindings:(Pair & Par
 export type Channel = {id:string;enabled:boolean;active:Version|null;draft:Version|null;history:Version[]};
 export type ChannelData = {items:Channel[];canWrite:boolean;options?:(Pair & {upstreamModel:string})[];credentials?:Credential[];
   legacy?:(Pair & {status:'managed'|'ready'|'mismatch';credentialRegistered:boolean})[];
-  tags?:{tag:string;count:number}[]};
+  tags?:{tag:string;count:number}[];policyExecution?:'weighted_failover'};
 type BulkAction = 'test'|'enable'|'disable';
 type BulkResponse = {action:BulkAction;summary:{total:number;succeeded:number;failed:number};
   items:{id:string;name:string|null;ok:boolean;status:string;message:string;passed?:number;total?:number}[]};
@@ -152,15 +152,20 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
     if (result) { setPendingVersion(versionId??null);setReason(''); setRollbackId(''); if(action==='disable')setSection('detail'); setNotice({enable:'渠道已启用。',disable:'渠道已停用。',rollback:'渠道已回退。'}[action]); }
   }
 
-  const conflict=(pair:Pair)=>data?.items.find(c=>c.enabled && c.id!==selectedId && c.active?.bindings.some(b=>pair.model===b.model && pair.group===b.group));
-  const submitReady=currentDraft?.credentialAvailable && currentDraft.bindings.length>0 &&
-    !currentDraft.bindings.some(conflict) && currentDraft.bindings.every((_,index)=>tested(currentDraft,index)?.status==='passed');
+  const sharing=(pair:Pair)=>data?.items.filter(c=>c.enabled && c.id!==selectedId &&
+    c.active?.bindings.some(b=>pair.model===b.model && pair.group===b.group)) ?? [];
+  const standbyOf=(pair:Pair)=>data?.items.find(c=>c.enabled && c.id!==selectedId && c.active?.policy?.automaticFailover &&
+    c.active.policy.standbyChannelId===selectedId && c.active.bindings.some(b=>pair.model===b.model && pair.group===b.group));
+  const submitReady=!!currentDraft?.credentialAvailable && currentDraft.bindings.length>0 &&
+    currentDraft.bindings.every((_,index)=>tested(currentDraft,index)?.status==='passed');
   const affected=(version:Version)=>version.bindings.map(b=>{
     const same=(p:Pair)=>p.model===b.model && p.group===b.group;
-    const other=conflict(b);
+    const others=sharing(b);
+    const standby=standbyOf(b);
     const legacy=data?.legacy?.find(same);
     return <li key={b.model+':'+b.group}>{b.model} · {b.group} → {b.upstreamModel} · {b.streaming?'支持流式':'仅非流式'}
-      {other && <p className="error">已由 {other.active?.name} 提供服务，无法直接接管。</p>}
+      {!!others.length && <p className="tip">与 {others.map(c=>c.active?.name).filter(Boolean).join('、')} 共同服务此组合：按最高可用优先级与权重分流，启用前请确认流量比例。</p>}
+      {standby && <p className="tip">{standby.active?.name} 将此渠道配置为自动切换候选；本渠道连续失败达到阈值并进入冷却后，后续请求会切换到候选渠道。</p>}
       {legacy && legacy.status!=='managed' && <p className="tip">启用会接管环境路由，停用后不会自动恢复原配置。{!b.streaming && '现有流式调用可能中断。'}</p>}
     </li>;
   });
@@ -174,7 +179,7 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
       {bulkAsk && <Drawer title="确认批量操作" busy={busy} onClose={()=>{setBulkAsk(null);setBulkReason('');}}>
         <section className="panel">
           <p>将对选中的 {bulkAsk.ids.length} 个渠道执行：{{test:'连接测试',enable:'启用',disable:'停用'}[bulkAsk.action]}。</p>
-          {bulkAsk.action==='enable' && <p className="tip">启用会使用各渠道当前草稿版本；若仍有绑定的模型与分组被其他启用渠道占用、未通过测试或缺少有效密钥，该渠道会被跳过并计入失败。变更原因将写入全部成功记录的审计日志。</p>}
+          {bulkAsk.action==='enable' && <p className="tip">启用会使用各渠道当前草稿版本；与已启用渠道共享同一模型与分组时按优先级和权重分流，未通过测试或缺少有效密钥的渠道会被跳过并计入失败。变更原因将写入全部成功记录的审计日志。</p>}
           {bulkAsk.action==='enable' && <label>变更原因<input maxLength={160} value={bulkReason} onChange={e=>setBulkReason(e.target.value)}/></label>}
           {bulkAsk.action==='disable' && <p className="tip">停用会停止所选渠道所有生效绑定的新请求，已受理的调用仍会结算。变更原因将写入全部成功记录的审计日志。</p>}
           {bulkAsk.action==='disable' && <label>变更原因<input maxLength={160} value={bulkReason} onChange={e=>setBulkReason(e.target.value)}/></label>}
@@ -241,7 +246,7 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
       {data?.canWrite && section==='publish' && <>
         <h3>草稿影响范围</h3>
         <ul>{affected(currentDraft)}</ul>
-        {!currentDraft.bindings.some(conflict) && !submitReady && <p className="tip">启用前须有可用密钥和绑定，并通过当前费率下的全部绑定测试。</p>}
+        {!submitReady && <p className="tip">启用前须有可用密钥和绑定，并通过当前费率下的全部绑定测试。</p>}
         {selected.enabled && <p className="tip">停用将停止此渠道所有生效绑定的新请求。未保留的绑定在新版启用后也会停止服务。</p>}
         {selected.active && <details open><summary>上次发布的绑定</summary><ul>{affected(selected.active)}</ul></details>}
         <div className="filters"><label>变更原因<input maxLength={160} value={reason} onChange={e=>setReason(e.target.value)}/></label>
@@ -249,13 +254,13 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
             onClick={()=>void change('enable',currentDraft.id)}>启用该草稿版本</button>
           {selected.enabled && <button disabled={busy} onClick={()=>{setSection('disable');setReason('');}}>停用渠道</button>}
           {!selected.enabled && selected.active && selected.active.id!==currentDraft.id && selected.active.credentialAvailable &&
-            <button disabled={busy || selected.active.bindings.some(conflict)} onClick={()=>void change('enable',selected.active?.id)}>恢复上次生效版本</button>}
+            <button disabled={busy} onClick={()=>void change('enable',selected.active?.id)}>恢复上次生效版本</button>}
         </div>
         {refreshingVersion&&<p role="status">正在更新生效版本…</p>}
         {selected.enabled && !refreshingVersion && <div className="filters"><label>回退版本<select value={rollbackId} onChange={e=>setRollbackId(e.target.value)}>
           <option value="">请选择</option>{selected.history.filter(v=>v.id!==selected.active?.id && v.credentialAvailable).map(v=>
             <option key={v.id} value={v.id}>{v.name} · {v.id.slice(0,8)} · {new Date(v.publishedAt!).toLocaleString('zh-CN',{timeZone,timeZoneName:'short'})}</option>)}</select></label>
-          <button disabled={busy || !rollbackVersion || rollbackVersion.bindings.some(conflict)} onClick={()=>void change('rollback',rollbackId)}>回退</button></div>}
+          <button disabled={busy || !rollbackVersion} onClick={()=>void change('rollback',rollbackId)}>回退</button></div>}
         {rollbackVersion && <><h3>回退影响范围</h3><ul>{affected(rollbackVersion)}</ul><ul>{rollbackVersion.bindings.map((item,index)=><li key={item.model+':'+item.group}>
           {item.model} · {item.group}{' '}<button disabled={busy} onClick={()=>askProbe(rollbackVersion,index)}>重新测试回退绑定</button>
         </li>)}</ul></>}

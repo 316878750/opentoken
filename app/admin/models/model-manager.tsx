@@ -146,7 +146,9 @@ export function ModelManager({timeZone}:{timeZone:string}) {
 
         <p>分组 {group.code} · {group.enabled?'已启用':'已停用'}</p>
         <p>{binding
-          ? <>上游模型 <code>{binding.upstreamModel}</code> · {binding.effective?'渠道就绪':'渠道未就绪'} · {binding.streaming?'支持流式':'非流式'}</>
+          ? <>上游模型 <code>{binding.upstreamModel}</code> · {binding.effectiveChannels>0
+              ? `渠道就绪（${binding.effectiveChannels} / ${binding.channels} 个渠道生效）`
+              : `渠道未就绪（共绑定 ${binding.channels} 个渠道）`} · {binding.streaming?'支持流式':'非流式'}</>
           : current && !current.canPublish ? '此组合的费率由系统或环境配置维护。' : '此组合尚无已发布的渠道绑定。'}
           {' '}<a href="/admin/channels">查看渠道管理</a></p>
         {data?.canWrite && <div className="filters">

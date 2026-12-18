@@ -1,8 +1,9 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { after } from 'next/server';
 import { digest, lockAccount, store, transaction } from './data';
 import { ingressBaseUrl, ipPolicyAvailable } from './key-source';
 import { channelCredentialRefs,channelCredentials, channelRoutingLock, type ChannelCredential } from './channel-credentials';
+import { channelFailure, failoverOpened, failoverReset, selectRoute, shouldFailover } from './channel-routing';
 import { mockCompletion, mockModel, openAiCompletion, openAiStream, UpstreamError, type CompletionInput, type TextDelta } from './upstream';
 import { resolveLiveUpstreams, type LiveUpstream } from './upstream-config.mjs';
 
@@ -16,6 +17,8 @@ type Rate = {
   output_rate: string; multiplier: number; group_name: string; in_sync:boolean;
   route_mode:'official'|'compatible'|null; streaming:boolean; channel_version_id:string|null; credential_ref:string|null;
   parameters?:Record<string,number>;headers?:Record<string,string>;organization:string|null; response_model:string|null; token_field:LiveUpstream['tokenField']|null;
+  channel_id:string|null; priority:number; weight:number; automatic_failover:boolean; standby_channel_id:string|null;
+  failover_threshold:number; failover_cooldown_seconds:number; consecutive_failures:number; cooldown_until:string|Date|null;
 };
 
 const inSync = `(managed.version_id IS NOT NULL OR route.mode IS DISTINCT FROM 'compatible' OR (
@@ -30,6 +33,10 @@ const rateQuery = `SELECT r.id AS rate_id, m.id AS model_id, g.id AS group_id, m
   coalesce(managed.streaming AND ($1::jsonb->>'managedStreaming')='true',route.streaming,false) AS streaming,
   channel_version.config->'parameters' AS parameters,channel_version.config->'headers' AS headers,
   channel_version.config->>'organization' AS organization,managed.version_id AS channel_version_id,managed.credential_ref,managed.response_model,managed.token_field,
+  managed.channel_id,coalesce(managed.priority,0) AS priority,coalesce(managed.weight,100) AS weight,
+  coalesce(managed.automatic_failover,false) AS automatic_failover,managed.standby_channel_id,
+  coalesce(managed.failover_threshold,3) AS failover_threshold,coalesce(managed.failover_cooldown_seconds,60) AS failover_cooldown_seconds,
+  coalesce(managed.consecutive_failures,0) AS consecutive_failures,managed.cooldown_until,
   r.input_micros_per_mtok::text AS input_rate, r.cached_input_micros_per_mtok::text AS cache_rate,
   r.output_micros_per_mtok::text AS output_rate, r.multiplier_bps AS multiplier
   FROM gateway.model_rates r JOIN gateway.models m ON m.id=r.model_id JOIN gateway.pricing_groups g ON g.id=r.group_id
@@ -73,6 +80,15 @@ function effectiveMultiplier(group:number,personal:number|undefined){
 export async function catalog(userId?:string) {
   const { db } = await store();
   const { rows } = await db.query<Rate>(availableRateQuery,[routeParameters(await channelCredentialRefs())]);
+  // Several enabled channels may serve one model and group; list the pair once
+  // and advertise streaming when any serving route supports it.
+  const pairs = new Map<string, Rate>();
+  for (const row of rows) {
+    const existing = pairs.get(row.rate_id);
+    if (!existing) pairs.set(row.rate_id, {...row});
+    else existing.streaming = existing.streaming || row.streaming;
+  }
+  const rates = [...pairs.values()];
   const terms=new Map<string,{allowed:boolean;bps:number|null;priority:number|null;description:string|null}>();
   const discounts=new Map<string,number>();
   if(userId){
@@ -81,7 +97,7 @@ export async function catalog(userId?:string) {
     const result=await db.query('SELECT model_id,percent FROM gateway.personal_discounts WHERE user_id=$1',[userId]);
     for(const d of result.rows)discounts.set(d.model_id,d.percent);
   }
-  return rows.filter(r=>!userId||terms.get(r.group_id)?.allowed)
+  return rates.filter(r=>!userId||terms.get(r.group_id)?.allowed)
     .sort((a,b)=>(terms.get(a.group_id)?.priority??Infinity)-(terms.get(b.group_id)?.priority??Infinity))
     .map(r => ({groupId:r.group_id,groupDescription:terms.get(r.group_id)?.description||undefined,groupName:r.group_name,model:r.model,inputMicros:r.input_rate,
       cacheMicros:r.cache_rate,outputMicros:r.output_rate,multiplierBps:effectiveMultiplier(terms.get(r.group_id)?.bps??r.multiplier,discounts.get(r.model_id)),...(discounts.has(r.model_id)?{personal:true}:{}),
@@ -218,7 +234,8 @@ export async function models(header: string | null,source:string|null) {
   const key = await findKey(header,source);
   const { db } = await store();
   const { rows } = await db.query<Rate>(availableRateQuery + ' AND g.id=$2 AND EXISTS (SELECT 1 FROM gateway.group_terms($3) t WHERE t.group_id=g.id AND t.allowed)',[routeParameters(await channelCredentialRefs()),key.group_id,key.user_id]);
-  return { object:'list', data:rows.map(r => ({ id:r.model, object:'model', created:0,
+  const unique = new Map(rows.map(row => [row.rate_id, row]));
+  return { object:'list', data:[...unique.values()].map(r => ({ id:r.model, object:'model', created:0,
     owned_by:r.model===mockModel ? 'opentoken-mock' : r.route_mode==='compatible' ? 'compatible' : 'openai' })) };
 }
 
@@ -251,8 +268,23 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
         existing.fingerprint === fingerprint ? `请求已受理（${existing.status}），请查看使用记录。` : '该幂等键已用于其他请求。',existing.id);
     }
     const credentials = body.model===mockModel ? [] : await channelCredentials(tx);
-    const { rows:[quote] } = await tx.query<Rate>(rateQuery + ' AND g.id=$2 AND m.code=$3',[routeParameters(credentials,providers),key.group_id,body.model]);
-    if (!quote || body.max_completion_tokens > quote.max_output_tokens) {
+    const { rows } = await tx.query<Rate>(rateQuery + ' AND g.id=$2 AND m.code=$3',[routeParameters(credentials,providers),key.group_id,body.model]);
+    if (!rows.length) throw new Fault(400,'unsupported_model_or_limit','请选择可用模型，并将输出上限设为 1 至 128。');
+    const requireStreaming = streaming && body.model!==mockModel;
+    const candidates = rows.map(row => ({
+      row, channelId: row.channel_id ?? 'legacy:'+row.model, versionId: row.channel_version_id,
+      effective: true, streaming: row.streaming, priority: row.priority, weight: row.weight,
+      automaticFailover: row.automatic_failover, standbyChannelId: row.standby_channel_id,
+      consecutiveFailures: row.consecutive_failures, cooldownUntil: row.cooldown_until,
+    }));
+    const now = Date.now();
+    const chosen = selectRoute(candidates,{now,requireStreaming});
+    if (!chosen) {
+      if (selectRoute(candidates,{now,requireStreaming:false})) throw new Fault(400,'stream_not_supported','当前模型只支持非流式调用。');
+      throw new Fault(503,'channel_unavailable','当前模型的可用渠道均在自动切换冷却中，请稍后重试。');
+    }
+    const quote = chosen.row;
+    if (body.max_completion_tokens > quote.max_output_tokens) {
       throw new Fault(400,'unsupported_model_or_limit','请选择可用模型，并将输出上限设为 1 至 128。');
     }
     const live = quote.channel_version_id ? managedUpstream(quote,credentials) : providers.find(provider=>provider.alias===body.model);
@@ -295,6 +327,58 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
   return {key,db,live,started,id,rate,hold};
 }
 
+// Failover bookkeeping is best-effort: an unhealthy counter must never change
+// the billing outcome of the request that revealed the failure.
+async function noteChannelFailure(db: import('pg').Pool, key: Key, rate: Rate, error: UpstreamError) {
+  if (!rate.channel_id || !rate.channel_version_id || !rate.model_id || !rate.group_id) return;
+  if (!shouldFailover({automaticFailover: rate.automatic_failover, standbyChannelId: rate.standby_channel_id})) return;
+  if (!channelFailure(error.status, error.category)) return;
+  try {
+    await transaction(async tx => {
+      const { rows:[current] } = await tx.query<{consecutive_failures:number; cooldown_until:Date|string|null}>(
+        `INSERT INTO gateway.channel_failover(channel_id,model_id,group_id,consecutive_failures,last_failure_at,updated_at)
+          VALUES ($1,$2,$3,1,clock_timestamp(),clock_timestamp())
+          ON CONFLICT (channel_id,model_id,group_id) DO UPDATE SET
+            consecutive_failures=LEAST(gateway.channel_failover.consecutive_failures+1,1000000),
+            last_failure_at=clock_timestamp(),updated_at=clock_timestamp()
+          RETURNING consecutive_failures,cooldown_until`,[rate.channel_id,rate.model_id,rate.group_id]);
+      const now = Date.now();
+      if (!failoverOpened({consecutiveFailures:current.consecutive_failures,cooldownUntil:current.cooldown_until},rate.failover_threshold,now)) return;
+      const until = new Date(now + rate.failover_cooldown_seconds * 1000);
+      const opened = await tx.query(`UPDATE gateway.channel_failover SET cooldown_until=$4,updated_at=clock_timestamp()
+        WHERE channel_id=$1 AND model_id=$2 AND group_id=$3 AND (cooldown_until IS NULL OR cooldown_until<=clock_timestamp())`,
+      [rate.channel_id,rate.model_id,rate.group_id,until]);
+      if (!opened.rowCount) return;
+      await tx.query('SELECT gateway.audit_channel($1,$2,$3,$4,$5,$6)',[key.user_id,randomUUID(),'channel.failover','success','failover_opened',
+        JSON.stringify({channelId:rate.channel_id,versionId:rate.channel_version_id,threshold:rate.failover_threshold,
+          cooldownSeconds:rate.failover_cooldown_seconds,failures:current.consecutive_failures})]);
+    });
+  } catch (failure) {
+    console.error('Unable to record channel failure',failure instanceof Error ? failure.name : 'unknown');
+  }
+}
+
+async function noteChannelSuccess(db: import('pg').Pool, key: Key, rate: Rate) {
+  if (!rate.channel_id || !rate.channel_version_id || !rate.model_id || !rate.group_id) return;
+  if (!failoverReset({consecutiveFailures: rate.consecutive_failures, cooldownUntil: rate.cooldown_until})) return;
+  try {
+    await transaction(async tx => {
+      const { rows:[current] } = await tx.query<{consecutive_failures:number; cooldown_until:Date|string|null}>(
+        'SELECT consecutive_failures,cooldown_until FROM gateway.channel_failover WHERE channel_id=$1 AND model_id=$2 AND group_id=$3 FOR UPDATE',
+        [rate.channel_id,rate.model_id,rate.group_id]);
+      if (!current || !failoverReset({consecutiveFailures:current.consecutive_failures,cooldownUntil:current.cooldown_until})) return;
+      await tx.query(`UPDATE gateway.channel_failover SET consecutive_failures=0,cooldown_until=NULL,last_success_at=clock_timestamp(),updated_at=clock_timestamp()
+        WHERE channel_id=$1 AND model_id=$2 AND group_id=$3`,[rate.channel_id,rate.model_id,rate.group_id]);
+      if (current.cooldown_until != null) {
+        await tx.query('SELECT gateway.audit_channel($1,$2,$3,$4,$5,$6)',[key.user_id,randomUUID(),'channel.failover','success','failover_cleared',
+          JSON.stringify({channelId:rate.channel_id,versionId:rate.channel_version_id,failures:current.consecutive_failures})]);
+      }
+    });
+  } catch (failure) {
+    console.error('Unable to record channel recovery',failure instanceof Error ? failure.name : 'unknown');
+  }
+}
+
 async function finishCompletion(
   {key,db,live,started,id,rate,hold}: Awaited<ReturnType<typeof prepareCompletion>>,
   body: CompletionInput,
@@ -331,6 +415,7 @@ async function finishCompletion(
     }
   } catch (error) {
     const providerId = error instanceof UpstreamError ? error.requestId : null;
+    if (error instanceof UpstreamError) await noteChannelFailure(db,key,rate,error);
     if (error instanceof UpstreamError && error.disposition==='release') {
       try { await release(providerId); }
       catch {
@@ -342,6 +427,7 @@ async function finishCompletion(
     await markReview(providerId,'upstream_uncertain');
     throw new Fault(503,'billing_review','费用待核对，请按请求编号查看记录。',id);
   }
+  await noteChannelSuccess(db,key,rate);
   const {input,cached,output} = result.tokens;
   const standard = price(rate,input,cached,output,10_000);
   const charged = price(rate,input,cached,output,rate.multiplier);

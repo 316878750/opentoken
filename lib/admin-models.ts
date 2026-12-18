@@ -34,7 +34,8 @@ type ModelAdminAction = z.infer<typeof modelAdminInput>;
 type ModelRate = {id:string;group:string;inputMicros:string;cacheMicros:string;outputMicros:string;
   multiplierBps:number;createdAt:string;closedAt:string|null;canPublish:boolean};
 type CatalogModel = {code:string;enabled:boolean;maxContextTokens:number;maxOutputTokens:number;
-  canManageState:boolean;rates:ModelRate[];bindings:{group:string;upstreamModel:string;effective:boolean;streaming:boolean}[]};
+  canManageState:boolean;rates:ModelRate[];bindings:{group:string;upstreamModel:string;effective:boolean;streaming:boolean;
+    channels:number;effectiveChannels:number}[]};
 type ModelGroup = {code:string;name:string;enabled:boolean};
 export type AdminModelCatalog = {canWrite:boolean;models:CatalogModel[];groups:ModelGroup[]};
 
@@ -49,16 +50,27 @@ export async function listAdminModels(userId:string):Promise<AdminModelCatalog> 
         coalesce((SELECT jsonb_agg(jsonb_build_object('id',r.id,'group',g.code,'inputMicros',r.input_micros_per_mtok::text,
           'cacheMicros',r.cached_input_micros_per_mtok::text,'outputMicros',r.output_micros_per_mtok::text,
           'multiplierBps',r.multiplier_bps,'createdAt',r.created_at,'closedAt',r.closed_at,
-          'canPublish',m.code<>'mock-text' AND (m.admin_managed OR cr.group_id IS NOT NULL))
+          'canPublish',m.code<>'mock-text' AND (m.admin_managed OR EXISTS (
+            SELECT 1 FROM gateway.channel_routes cr WHERE cr.model_id=r.model_id AND cr.group_id=r.group_id)))
           ORDER BY r.created_at DESC,r.id DESC)
           FROM gateway.model_rates r JOIN gateway.pricing_groups g ON g.id=r.group_id
-          LEFT JOIN gateway.channel_routes cr ON cr.model_id=r.model_id AND cr.group_id=r.group_id
           WHERE r.model_id=m.id),'[]'::jsonb) AS rates,
-        coalesce((SELECT jsonb_agg(jsonb_build_object('group',g.code,'upstreamModel',cr.upstream_model,'streaming',cr.streaming,
-          'effective',cr.effective AND coalesce($1::jsonb->>cr.credential_ref=cr.credential_fingerprint,false)
-            AND NOT EXISTS (SELECT 1 FROM gateway.stripe_sandbox WHERE enabled)) ORDER BY g.code)
-          FROM gateway.channel_runtime_routes cr JOIN gateway.pricing_groups g ON g.id=cr.group_id
-          WHERE cr.model_id=m.id AND cr.current_binding),'[]'::jsonb) AS bindings
+        coalesce((SELECT jsonb_agg(jsonb_build_object('group',b."group",'upstreamModel',b.upstream_model,'streaming',b.streaming,
+          'effective',b.effective,'channels',b.channels,'effectiveChannels',b.effective_channels) ORDER BY b."group")
+          FROM (
+            SELECT g.code AS "group",
+              (array_agg(cr.upstream_model ORDER BY (cr.effective AND coalesce($1::jsonb->>cr.credential_ref=cr.credential_fingerprint,false)) DESC,
+                cr.priority DESC,cr.channel_id))[1] AS upstream_model,
+              bool_or(cr.streaming) AS streaming,
+              bool_or(cr.effective AND coalesce($1::jsonb->>cr.credential_ref=cr.credential_fingerprint,false)
+                AND NOT EXISTS (SELECT 1 FROM gateway.stripe_sandbox WHERE enabled)) AS effective,
+              count(*)::int AS channels,
+              count(*) FILTER (WHERE cr.effective AND coalesce($1::jsonb->>cr.credential_ref=cr.credential_fingerprint,false)
+                AND NOT EXISTS (SELECT 1 FROM gateway.stripe_sandbox WHERE enabled))::int AS effective_channels
+            FROM gateway.channel_runtime_routes cr JOIN gateway.pricing_groups g ON g.id=cr.group_id
+            WHERE cr.model_id=m.id AND cr.current_binding
+            GROUP BY g.code
+          ) b),'[]'::jsonb) AS bindings
       FROM gateway.models m
     ) item),'[]'::jsonb) AS models,
       coalesce((SELECT jsonb_agg(jsonb_build_object('code',g.code,'name',g.name,'enabled',g.enabled) ORDER BY g.code)

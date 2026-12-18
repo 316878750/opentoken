@@ -27,12 +27,14 @@ export class UpstreamError extends Error {
   readonly disposition: 'release' | 'review';
   readonly requestId: string | null;
   readonly category: 'auth_failed' | 'model_unavailable' | 'timeout' | 'upstream_unavailable' | 'unverified';
-  constructor(disposition: 'release' | 'review', requestId: string | null, category: UpstreamError['category'] = 'unverified', hint = '') {
+  readonly status: number | null;
+  constructor(disposition: 'release' | 'review', requestId: string | null, category: UpstreamError['category'] = 'unverified', hint = '', status: number | null = null) {
     super(disposition === 'release' ? '上游拒绝了请求，未扣费。' : '上游结果未确认，费用待核对。');
     this.disposition = disposition;
     this.requestId = requestId;
     this.category = category;
     this.hint = hint;
+    this.status = status;
   }
 }
 
@@ -81,7 +83,7 @@ async function fetchCompletion(input:CompletionInput,upstream:LiveUpstream,strea
     await response.body?.cancel().catch(() => {});
     const confirmedRejection = upstream.mode==='official' && [400,401,403,404,422,429].includes(response.status);
     const category = [401,403].includes(response.status) ? 'auth_failed' : response.status===404 ? 'model_unavailable' : 'upstream_unavailable';
-    throw new UpstreamError(confirmedRejection ? 'release' : 'review',headerId,category,httpHint(response.status));
+    throw new UpstreamError(confirmedRejection ? 'release' : 'review',headerId,category,httpHint(response.status),response.status);
   }
   return {response,headerId};
 }

@@ -195,7 +195,7 @@ export function MonitorManager({ timeZone }: { timeZone: string }) {
         </table>
       </div> : data && <p className="list-empty">暂无后台渠道。添加并测试渠道后，这里会显示最近 {data.days} 天的测试与流量。</p>}
       {!data && !health.error && <p role="status">正在读取渠道健康度…</p>}
-      <p className="muted">成功率按区间内已完成的连接测试计算，进行中的测试暂不计入分母。探针平均耗时取完成测试的耗时；平均响应时间只计已结算且有耗时记录的请求。当前每个模型和分组仍只使用一条生效路由。</p>
+      <p className="muted">成功率按区间内已完成的连接测试计算，进行中的测试暂不计入分母。探针平均耗时取完成测试的耗时；平均响应时间只计已结算且有耗时记录的请求。同一模型与分组可由多个已启用渠道按优先级与权重分流，自动切换中的渠道不参与常规分流。</p>
       {data && !data.canPatrol && <p className="tip">当前账号可以查看渠道状态，全站巡检仅系统管理员可执行。</p>}
     </section>
 

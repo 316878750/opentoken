@@ -87,7 +87,7 @@ export function ModelDirectory({data,timeZone,pricing,error}:{data?:AdminModelCa
               <button type="button" title="复制端点地址" aria-label={'复制 '+name+' 的 '+epName+' 端点地址'} onClick={async()=>{
                 try{await navigator.clipboard.writeText(ep.path);copyEndpoint(name+'|'+epName);}catch{fail('无法复制，请手动选取端点地址。');}
               }}>{copiedEndpoint===name+'|'+epName?'已复制':'⧉'}</button></span>)}</span>:undefined,
-          live?.bindings.length,
+          live?.bindings.reduce((n,b)=>n+b.channels,0),
           live?.rates.filter(r=>!r.closedAt).map(r=>r.group).join('、'),live?.rates.length?'按量':'未定价',date(item?.createdAt),date(item?.updatedAt)];
         return <tr key={name}>{cells.map((c,i)=><td className={c==null||c===''?'empty-field':undefined} data-label={headings[i]} key={headings[i]}>{c==null||c===''?'—':c}</td>)}
           <td data-label="操作" className="record-wide">

@@ -54,8 +54,8 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
     await page.getByRole('button',{name:'确认测试',exact:true}).click();
     await detail.getByText(/managed-chat · pilot · 通过/).waitFor();
     await detail.getByRole('button',{name:'启停与回退',exact:true}).click();
-    await detail.getByText(/无法直接接管/).waitFor();
-    assert.equal(await button('启用该草稿版本',detail).isEnabled(),false);
+    await detail.getByText(/共同服务此组合/).waitFor();
+    assert.equal(await button('启用该草稿版本',detail).isEnabled(),true);
     assert.ok(!(await page.content()).includes('test-provider-blue'));
     await checkLayout('channel publishing');
     await page.keyboard.press('Escape');

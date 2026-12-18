@@ -1624,7 +1624,10 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   });
   const competing = '/'+standby.data.id;
   assert.equal((await post(competing+'/test',{versionId:standby.data.versionId,binding:0})).data.status,'passed');
-  assert.equal((await post(competing+'/enable',{versionId:standby.data.versionId,reason})).status,409);
+  // Several enabled channels may serve one model and group; the old single-route conflict is gone.
+  assert.equal((await post(competing+'/enable',{versionId:standby.data.versionId,reason})).status,200);
+  assert.equal((await request(basePath,{sessionOverride:adminCookie})).data.policyExecution,'weighted_failover');
+  assert.equal((await post(competing+'/disable',{reason})).status,200);
 
   const running = run();
   let pending;
@@ -1726,14 +1729,13 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   assert.equal(bulkStop.data.summary.failed,1);
   assert.deepEqual(bulkStop.data.items.map(item=>item.ok),[true,true,false]);
   assert.equal((await run()).status,400);
-  // Batch enable uses each channel's current draft version: Primary's tested green draft comes back,
-  // while Standby is rejected because that model and group are already served by Primary.
+  // Batch enable uses each channel's current draft version: both channels may
+  // now serve the same model and group, with Primary's higher priority winning.
   const bulkStart = await bulk({action:'enable',channelIds:[first.data.id,standby.data.id],reason:'批量启用验收'});
   assert.equal(bulkStart.status,200);
-  assert.equal(bulkStart.data.summary.succeeded,1);
-  assert.equal(bulkStart.data.summary.failed,1);
-  assert.deepEqual(bulkStart.data.items.map(item=>[item.ok,item.status]),[[true,'enabled'],[false,'channel_route_conflict']]);
-  assert.match(bulkStart.data.items[1].message,/已有其他启用渠道|停用原渠道/);
+  assert.equal(bulkStart.data.summary.succeeded,2);
+  assert.equal(bulkStart.data.summary.failed,0);
+  assert.deepEqual(bulkStart.data.items.map(item=>[item.ok,item.status]),[[true,'enabled'],[true,'enabled']]);
   assert.equal((await run()).data.choices[0].message.content,'green');
   // A batch test that hits one failing channel reports its status and keeps going to the next channel.
   const bulkTestFailed = await bulk({action:'test',channelIds:[expiring.data.id,adoption.data.id]});
@@ -1741,9 +1743,103 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   assert.equal(bulkTestFailed.data.summary.succeeded,1);
   assert.equal(bulkTestFailed.data.summary.failed,1);
   assert.deepEqual(bulkTestFailed.data.items.map(item=>[item.ok,item.status]),[[false,'auth_failed'],[true,'passed']]);
-  // Restore the single-route fixture state used by the browser checks below.
+  // Restore the single-enabled-channel fixture state used by the browser checks below.
+  assert.equal((await post(competing+'/disable',{reason})).status,200);
   assert.equal((await post(path+'/rollback',{versionId:oldVersion,reason})).status,200);
   assert.equal((await run()).data.choices[0].message.content,'blue');
+
+  // Weighted routing: priority selects the top band and a standby channel is held
+  // in reserve until automatic failover opens a cooldown on the primary route.
+  await withDatabaseOwner(async()=>{
+    await database.exec(`INSERT INTO gateway.models(code,upstream_model,max_context_tokens,max_output_tokens)
+      VALUES ('routing-chat','vendor/managed',8192,128);
+      INSERT INTO gateway.model_rates(model_id,group_id,input_micros_per_mtok,cached_input_micros_per_mtok,output_micros_per_mtok,multiplier_bps)
+      SELECT m.id,g.id,200000,40000,600000,10000 FROM gateway.models m CROSS JOIN gateway.pricing_groups g
+      WHERE m.code='routing-chat' AND g.code='pilot';`);
+  });
+  const routingBinding = {model:'routing-chat',group:'pilot',upstreamModel:'vendor/managed',streaming:false,tokenField:'max_tokens'};
+  const routingStandby = await post('',{name:'Routing standby',credentialRef:'green',
+    bindings:[{...routingBinding,streaming:true}],policy:{priority:10,weight:100,automaticFailover:false,autoPublishModels:[]}});
+  assert.equal(routingStandby.status,201);
+  const routingPrimary = await post('',{name:'Routing primary',credentialRef:'blue',bindings:[routingBinding],
+    policy:{priority:20,weight:100,automaticFailover:true,standbyChannelId:routingStandby.data.id,
+      failoverThreshold:3,failoverCooldownSeconds:10,autoPublishModels:[]}});
+  assert.equal(routingPrimary.status,201);
+  const rp = '/'+routingPrimary.data.id, rs = '/'+routingStandby.data.id;
+  assert.equal((await post(rs+'/test',{versionId:routingStandby.data.versionId,binding:0})).data.status,'passed');
+  assert.equal((await post(rp+'/test',{versionId:routingPrimary.data.versionId,binding:0})).data.status,'passed');
+  assert.equal((await post(rs+'/enable',{versionId:routingStandby.data.versionId,reason})).status,200);
+  assert.equal((await post(rp+'/enable',{versionId:routingPrimary.data.versionId,reason})).status,200);
+  const routingCall = (content,stream=false)=>request('/v1/chat/completions',{method:'POST',token,session:false,
+    body:{model:'routing-chat',stream,messages:[{role:'user',content}],max_completion_tokens:16}});
+  const routingCatalog = (await request('/api/catalog',{sessionOverride:userCookie})).data.rates.filter(row=>row.model==='routing-chat');
+  assert.equal(routingCatalog.length,1);
+  assert.equal(routingCatalog[0].streaming,true);
+  assert.equal((await request('/v1/models',{token,session:false})).data.data.filter(row=>row.id==='routing-chat').length,1);
+  const routingBindingView = (await request('/api/admin/models',{sessionOverride:operatorCookie})).data.models
+    .find(item=>item.code==='routing-chat').bindings.find(item=>item.group==='pilot');
+  assert.deepEqual([routingBindingView.channels,routingBindingView.effectiveChannels,routingBindingView.streaming],[2,2,true]);
+  const preferredRoute = await routingCall('routing preferred');
+  assert.equal(preferredRoute.status,200);
+  assert.equal(preferredRoute.data.choices[0].message.content,'blue');
+  const routingStream = await fetch(base+'/v1/chat/completions',{method:'POST',
+    headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+    body:JSON.stringify({model:'routing-chat',stream:true,messages:[{role:'user',content:'routing stream'}],max_completion_tokens:16})});
+  assert.equal(routingStream.status,200);
+  assert.match(await routingStream.text(),/green/);
+  const failoverRow = ()=>withDatabaseOwner(async()=>{
+    const {rows:[row]} = await database.query(`SELECT consecutive_failures,cooldown_until,
+      (cooldown_until IS NOT NULL AND cooldown_until>clock_timestamp()) AS cooling,last_success_at IS NOT NULL AS success
+      FROM gateway.channel_failover WHERE channel_id=$1 AND model_id=(SELECT id FROM gateway.models WHERE code='routing-chat')
+        AND group_id=(SELECT id FROM gateway.pricing_groups WHERE code='pilot')`,[routingPrimary.data.id]);
+    return row;
+  });
+  const failRoute = ()=>routingCall('managed-fail');
+  assert.equal((await failRoute()).status,503);
+  assert.deepEqual(await failoverRow().then(row=>[row.consecutive_failures,row.cooling]),[1,false]);
+  // Request-level 4xx rejections do not count toward automatic failover.
+  const rejectedRoute = await routingCall('managed-reject');
+  assert.equal(rejectedRoute.status,503);
+  assert.equal(rejectedRoute.data.error.code,'billing_review');
+  assert.equal((await failoverRow()).consecutive_failures,1);
+  assert.equal((await failRoute()).status,503);
+  assert.deepEqual(await failoverRow().then(row=>[row.consecutive_failures,row.cooling]),[2,false]);
+  assert.equal((await failRoute()).status,503);
+  assert.deepEqual(await failoverRow().then(row=>[row.consecutive_failures,row.cooling]),[3,true]);
+  const switched = await routingCall('routing failover');
+  assert.equal(switched.status,200);
+  assert.equal(switched.data.choices[0].message.content,'green');
+  await withDatabaseOwner(async()=>{
+    const {rows:[usage]} = await database.query('SELECT channel_version_id FROM gateway.usage_requests WHERE id=$1',[switched.data.id]);
+    assert.equal(usage.channel_version_id,routingStandby.data.versionId);
+    const {rows:[event]} = await database.query(`SELECT actor_user_id,outcome,reason,details FROM gateway.admin_audit_events
+      WHERE action='channel.failover' AND reason='failover_opened' AND details->>'channelId'=$1
+      ORDER BY occurred_at DESC LIMIT 1`,[routingPrimary.data.id]);
+    assert.deepEqual([event.actor_user_id,event.outcome,event.reason],[channelUser,'success','failover_opened']);
+    assert.deepEqual([event.details.threshold,event.details.cooldownSeconds,event.details.failures],[3,10,3]);
+  });
+  // With the standby disabled, a primary in cooldown leaves no usable route.
+  assert.equal((await post(rs+'/disable',{reason})).status,200);
+  const coolingOnly = await routingCall('routing unavailable');
+  assert.equal(coolingOnly.status,503);
+  assert.equal(coolingOnly.data.error.code,'channel_unavailable');
+  assert.equal((await post(rs+'/enable',{versionId:routingStandby.data.versionId,reason})).status,200);
+  // Once the cooldown expires, the primary route is preferred again; its success clears the state.
+  await withDatabaseOwner(()=>database.query(`UPDATE gateway.channel_failover SET cooldown_until=clock_timestamp()-interval '1 second'
+    WHERE channel_id=$1`,[routingPrimary.data.id]));
+  const recovered = await routingCall('routing recovered');
+  assert.equal(recovered.status,200);
+  assert.equal(recovered.data.choices[0].message.content,'blue');
+  assert.deepEqual(await failoverRow().then(row=>[row.consecutive_failures,row.cooldown_until,row.success]),[0,null,true]);
+  await withDatabaseOwner(async()=>{
+    const {rows} = await database.query(`SELECT outcome,details FROM gateway.admin_audit_events
+      WHERE action='channel.failover' AND reason='failover_cleared' AND details->>'channelId'=$1
+      ORDER BY occurred_at DESC LIMIT 1`,[routingPrimary.data.id]);
+    assert.equal(rows.length,1);
+    assert.deepEqual([rows[0].outcome,rows[0].details.failures],['success',3]);
+  });
+  assert.equal((await post(rp+'/disable',{reason})).status,200);
+  assert.equal((await post(rs+'/disable',{reason})).status,200);
   // Tag aggregation counts channels by their current (active, else draft) tag without changing routing.
   const beforeTags = (await listNow()).tags;
   const tagged = await post('',{...draft('Tagged route','legacy'),tag:'批量标记',
@@ -1807,7 +1903,7 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
     {requests:0,charged:0n,probesPassed:0,probesFailed:0});
   const channelTraffic = sevenDays.items.reduce((total,item)=>total+item.traffic.requests,0);
   assert.equal(dayTotals.requests,channelTraffic);
-  assert.equal(dayTotals.charged,24n);
+  assert.equal(dayTotals.charged,40n);
   assert.equal(dayTotals.probesPassed,sevenDays.items.reduce((n,item)=>n+item.probes.passed,0));
   assert.equal(dayTotals.probesFailed,sevenDays.items.reduce((n,item)=>n+item.probes.failed,0));
   assert.equal((await patrol({scope:'enabled'},userCookie)).status,403);

@@ -254,11 +254,11 @@ export async function listChannels(userId:string) {
   if (!canWrite) return {items,canWrite};
   const {rows:pairs} = await db.query<{model:string;group:string;managed:boolean;upstreamModel:string;context:number;output:number;
     inputRate:string;cacheRate:string;outputRate:string;multiplier:number}>(`SELECT m.code AS model,g.code AS "group",
-    managed.model_id IS NOT NULL AS managed,m.upstream_model AS "upstreamModel",m.max_context_tokens AS context,m.max_output_tokens AS output,
+    EXISTS (SELECT 1 FROM gateway.channel_routes cr WHERE cr.model_id=m.id AND cr.group_id=g.id) AS managed,
+    m.upstream_model AS "upstreamModel",m.max_context_tokens AS context,m.max_output_tokens AS output,
     r.input_micros_per_mtok::text AS "inputRate",r.cached_input_micros_per_mtok::text AS "cacheRate",
     r.output_micros_per_mtok::text AS "outputRate",r.multiplier_bps AS multiplier
     FROM gateway.model_rates r JOIN gateway.models m ON m.id=r.model_id JOIN gateway.pricing_groups g ON g.id=r.group_id
-    LEFT JOIN gateway.channel_runtime_routes managed ON managed.model_id=m.id AND managed.group_id=g.id
     WHERE r.closed_at IS NULL AND m.code<>$1 ORDER BY m.code,g.code`,[mockModel]);
   const legacy = resolveLiveUpstreams().flatMap(provider=>provider.groups.map(group=>{
     const stored = pairs.find(pair=>pair.model===provider.alias && pair.group===group.code);
@@ -274,7 +274,7 @@ export async function listChannels(userId:string) {
     return current?.config.tag;
   }));
   return {items,canWrite,options,credentials:registry.map(({ref,type,endpoint,fingerprint})=>({ref,type,endpoint,available:!!fingerprint})),
-    legacy,tags,policyExecution:'single_route'};
+    legacy,tags,policyExecution:'weighted_failover'};
 }
 
 export function summarizeTags(tags:(string|undefined|null)[]){
@@ -620,13 +620,15 @@ export async function changeChannel(userId:string,channelId:string,action:'enabl
     const records = `jsonb_to_recordset($1::jsonb) AS p(model_id uuid,group_id uuid,upstream_model text,
       response_model text,streaming boolean,token_field text)`;
     const input = JSON.stringify(routes);
-    const {rowCount:conflicts} = await tx.query(`SELECT 1 FROM ${records}
-      JOIN gateway.channel_runtime_routes r USING (model_id,group_id) WHERE r.effective AND r.channel_id<>$2 LIMIT 1`,[input,channelId]);
-    if (conflicts) throw new Fault(409,'channel_route_conflict','已有其他启用渠道服务此模型和分组，请先停用原渠道。');
+    // Each enabled channel owns its own route rows for a pair; priority and
+    // weight decide between them at request time. Re-publishing this channel
+    // resets its failover counters so the newly activated version starts clean.
+    await tx.query(`UPDATE gateway.channel_failover SET consecutive_failures=0,cooldown_until=NULL,updated_at=clock_timestamp()
+      WHERE channel_id=$1`,[channelId]);
     await tx.query('UPDATE gateway.channel_routes SET current_binding=false WHERE channel_id=$1',[channelId]);
     await tx.query(`INSERT INTO gateway.channel_routes (model_id,group_id,channel_id,version_id,current_binding,upstream_model,response_model,streaming,token_field)
       SELECT p.model_id,p.group_id,$2,$3,true,p.upstream_model,p.response_model,p.streaming,p.token_field FROM ${records}
-      ON CONFLICT (model_id,group_id) DO UPDATE SET channel_id=excluded.channel_id,version_id=excluded.version_id,
+      ON CONFLICT (channel_id,model_id,group_id) DO UPDATE SET version_id=excluded.version_id,
         current_binding=true,upstream_model=excluded.upstream_model,response_model=excluded.response_model,
         streaming=excluded.streaming,token_field=excluded.token_field`,[input,channelId,version.id]);
     await tx.query('UPDATE gateway.channel_versions SET published_at=coalesce(published_at,clock_timestamp()) WHERE id=$1',[version.id]);

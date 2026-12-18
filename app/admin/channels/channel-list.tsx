@@ -115,7 +115,7 @@ export function ChannelList({data,refresh,open,edit,busy,bulk}:{
       </select>
       <ListPager page={at} onPrevious={at>1?()=>setPage(at-1):undefined} onNext={at<last?()=>setPage(at+1):undefined}/>
     </div>
-    {data.canWrite && <p className="muted">响应时间取首个绑定最近的测试。优先级与权重仅保存配置，当前每个模型和分组只用一条路由。</p>}
+    {data.canWrite && <p className="muted">响应时间取首个绑定最近的测试。优先级与权重对已发布渠道即时生效：同一模型与分组在最高可用优先级内按权重分流，自动切换候选渠道不参与常规分流。</p>}
     {!!data.legacy?.length && <details open><summary>环境路由 · {data.legacy.length}</summary>
       {data.legacy.map(item=><div className="tool-row" key={item.model+':'+item.group}>
         <code>{item.model}</code><span className="tag">{item.group}</span>

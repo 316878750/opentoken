@@ -201,6 +201,13 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
       }
       if(path.endsWith('-logs'))await button('查看详情').first().click();
       if(path==='settings'){
+        await button('速率限制设置').click();
+        await button('添加规则').click();
+        await page.getByLabel('请求数／分钟',{exact:true}).fill('20');
+        await button('预览发布').click();
+        await drawer.getByLabel('变更原因').waitFor();
+        await checkLayout('quota confirmation');
+        await button('取消',drawer).click();
         await button('分组与模型定价设置').click();
         await page.getByText('模型计费编辑器').waitFor();
         await checkLayout('price editor');

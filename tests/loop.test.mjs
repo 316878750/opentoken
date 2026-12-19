@@ -2980,3 +2980,112 @@ test('pricing settings enforce group access, precedence and billing snapshots',a
   assert.equal(logs.data.items.length,4);
   assert.ok(!JSON.stringify(logs.data).includes(id));
 });
+test('admin quotas aggregate keys and requests, reject atomically and retain existing billing',async()=>{
+  await changeAdminRole(owner,'system_admin','initial_setup');
+  await changeAdminRole(staff,'operator');
+  const ids=[crypto.randomUUID(),crypto.randomUUID()];
+  const emails=['quota-one@example.test','quota-two@example.test'];
+  await withDatabaseOwner(async()=>{
+    for(let i=0;i<ids.length;i++){
+      identities.set(emails[i],ids[i]);
+      await database.query('INSERT INTO auth.users(id,email,email_confirmed_at) VALUES ($1,$2,now())',[ids[i],emails[i]]);
+      await seed(admin,emails[i],resolveLiveUpstreams(upstreamEnv));
+    }
+  });
+  const sessions=await Promise.all(['owner@example.test','staff@example.test',...emails].map(name=>request('/api/session/login',loginPayload(name))));
+  const [root,operator,first,second]=sessions.map(l=>l.headers.getSetCookie().map(c=>c.split(';')[0]).join('; '));
+  const path='/api/admin/quota';
+  const read=(path,sessionOverride=root)=>request(path,{sessionOverride});
+  const initial=(await read(path)).data;
+  const group=initial.groups.find(x=>x.label==='试点分组').id;
+  const model=initial.models.find(x=>x.label==='mock-text').id;
+  let version=initial.version;
+  const rule=(scope,target,limits)=>({scope,target,rpm:null,tpm:null,concurrent:null,keys:null,...limits});
+  const post=(rules,sessionOverride=root,expectedVersion=version)=>request(path,{sessionOverride,method:'POST',
+    body:{rules,expectedVersion,reason:'Isolated quota verification'}});
+  const publish=async (...rules)=>{
+    const result=await post(rules);
+    assert.equal(result.status,200,JSON.stringify(result.data));
+    assert.equal(result.data.version,++version);
+  };
+  assert.equal((await read(path,first)).status,403);
+  assert.equal((await post([rule('global',null,{rpm:1})],operator)).status,403);
+  assert.equal((await post([rule('model',model,{keys:1})])).status,400);
+  assert.equal((await post([rule('account',crypto.randomUUID(),{rpm:1})])).status,400);
+  const keys=sessionOverride=>request('/api/keys',{method:'POST',sessionOverride,body:{name:'quota',groupId:group,rpm:40}});
+  const a=await keys(first),b=await keys(first),c=await keys(second);
+  assert.deepEqual([a.status,b.status,c.status],[201,201,201]);
+  await publish(rule('account',ids[0],{keys:2}));
+  assert.equal((await keys(first)).data.error.code,'quota_account_keys');
+  assert.equal((await read('/api/dashboard',first)).data.keySlotLimit,2);
+  assert.equal((await post([],root,version-1)).status,409);
+  assert.equal((await read(path,operator)).data.canWrite,false);
+  const changeKey=status=>request('/api/keys/'+b.data.id,{method:'PATCH',sessionOverride:first,body:{status}});
+  assert.equal((await changeKey('disabled')).status,200);
+  await publish(rule('account',ids[0],{keys:1}));
+  assert.equal((await changeKey('active')).data.error.code,'quota_account_keys');
+  await publish();
+  assert.equal((await changeKey('active')).status,200);
+  await publish(rule('group',group,{keys:1}));
+  assert.equal((await keys(second)).data.error.code,'quota_group_keys');
+  await publish(rule('global',null,{keys:1}));
+  assert.equal((await keys(second)).data.error.code,'quota_global_keys');
+  const run=(k,text)=>request('/v1/chat/completions',{method:'POST',session:false,token:k.data.secret,
+    body:{model:'mock-text',messages:[{role:'user',content:text}],max_completion_tokens:128}});
+  const snapshot=()=>withDatabaseOwner(async()=>(await database.query(`SELECT w.user_id,w.balance_micros,w.held_micros,
+      (SELECT count(*) FROM gateway.usage_requests u WHERE u.user_id=w.user_id) AS requests,
+      (SELECT count(*) FROM gateway.wallet_entries e WHERE e.user_id=w.user_id) AS entries
+    FROM gateway.wallets w WHERE w.user_id=ANY($1::uuid[]) ORDER BY w.user_id`,[ids])).rows);
+  const before=await snapshot();
+  for(const [scope,target,k] of [['global',null,c],['group',group,c],['model',model,a],['account',ids[0],b]]){
+    await publish(rule(scope,target,{tpm:1}));
+    const denied=await run(k,'Denied by '+scope);
+    assert.equal(denied.status,429);
+    assert.equal(denied.data.error.code,'quota_'+scope+'_tpm');
+    assert.deepEqual(await snapshot(),before);
+  }
+  await publish(rule('account',ids[0],{concurrent:1}));
+  assert.equal((await read('/api/dashboard',first)).data.accountConcurrentLimit,1);
+  const simultaneous=await Promise.all([run(a,'First request'),run(b,'Second request')]);
+  assert.deepEqual(simultaneous.map(r=>r.status).sort(),[200,429]);
+  assert.equal(simultaneous.find(r=>r.status===429).data.error.code,'quota_account_concurrent');
+  const ok=simultaneous.find(r=>r.status===200);
+  const bill=(await read('/api/usage?request_id='+ok.data.id,first)).data.items[0];
+  assert.equal(BigInt(bill.chargedMicros)+BigInt(bill.releasedMicros),BigInt(bill.reservedMicros));
+  assert.equal(bill.ledgerDeltaMicros,String(-BigInt(bill.chargedMicros)));
+  const after=await snapshot();
+  const old=before.find(w=>w.user_id===ids[0]),now=after.find(w=>w.user_id===ids[0]);
+  assert.equal(BigInt(now.requests)-BigInt(old.requests),1n);
+  assert.equal(BigInt(now.entries)-BigInt(old.entries),1n);
+  assert.equal(now.held_micros,old.held_micros);
+  await publish(rule('account',ids[0],{rpm:1}),rule('global',null,{rpm:1000000}));
+  assert.equal((await read('/api/dashboard',first)).data.accountRpmLimit,1);
+  assert.equal((await run(b,'Shared RPM')).data.error.code,'quota_account_rpm');
+  assert.deepEqual(await snapshot(),after);
+  assert.equal((await run(c,'Second account unaffected')).status,200);
+  await publish(rule('global',null,{concurrent:1}));
+  const beforeGlobal=await snapshot();
+  const crossed=await Promise.all([run(a,'Global concurrency one'),run(c,'Global concurrency two')]);
+  assert.deepEqual(crossed.map(r=>r.status).sort(),[200,429]);
+  assert.equal(crossed.find(r=>r.status===429).data.error.code,'quota_global_concurrent');
+  const afterGlobal=await snapshot();
+  for(const field of ['requests','entries']){
+    const total=rows=>rows.reduce((sum,x)=>sum+BigInt(x[field]),0n);
+    assert.equal(total(afterGlobal)-total(beforeGlobal),1n);
+  }
+  assert.deepEqual(afterGlobal.map(x=>x.held_micros),beforeGlobal.map(x=>x.held_micros));
+  const tpmStart=await withDatabaseOwner(async()=>{
+    const {rows:[r]}=await database.query(`SELECT sum(input_tokens+output_tokens)::int AS tokens
+      FROM gateway.usage_requests WHERE user_id=$1 AND status='settled'`,[ids[1]]);
+    return r.tokens;
+  });
+  await publish(rule('account',ids[1],{tpm:tpmStart+1128}));
+  assert.equal((await read('/api/dashboard',second)).data.accountTpmLimit,tpmStart+1128);
+  assert.equal((await run(c,'Actual tokens leave room for this reservation')).status,200);
+  const beforeTpmDenial=await snapshot();
+  assert.equal((await run(c,'Actual tokens used up available room')).data.error.code,'quota_account_tpm');
+  assert.deepEqual(await snapshot(),beforeTpmDenial);
+  await publish(...initial.rules);
+  const logs=(await read('/api/admin/operation-logs?action=quota.publish')).data.items;
+  assert.equal(logs[0].details.revision,version);
+});

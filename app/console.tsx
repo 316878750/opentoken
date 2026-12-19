@@ -15,7 +15,7 @@ type KeyOptions = {active:GuideKey[];groups:{id:string;name:string}[];ipPolicyAv
 type RequestRow = {id:string;prefix:string;model:string;status:string;reservedMicros:string;releasedMicros:string|null;standardMicros:string|null;
   chargedMicros:string|null;ledgerDeltaMicros:string|null;inputTokens:number|null;cachedTokens:number|null;outputTokens:number|null;createdAt:string;updatedAt:string;durationMs:number|null;upstreamRequestId:string|null};
 type Wallet = {balanceMicros:string;heldMicros:string;refundHeldMicros?:string;availableMicros:string;asOf:string;activeKeys:number;
-  requestsLastMinute:number;accountRpmLimit:number|null;occupiedKeySlots:number;keySlotLimit:number|null;
+  requestsLastMinute:number;accountRpmLimit:number|null;accountTpmLimit:number|null;accountConcurrentLimit:number|null;occupiedKeySlots:number;keySlotLimit:number|null;
   requests:number;todayRequests:number;tokens:string;todayTokens:string;chargedMicros:string;standardMicros:string;
   todayChargedMicros:string;reviewCount:number};
 type UsagePage = {items:RequestRow[];nextCursor:string|null;days:UsageDay[]};
@@ -262,6 +262,8 @@ export function Dashboard({tz}:{tz:string}) {
       <dl className="metrics">
         <div><dt>最近 60 秒请求数</dt><dd>{data.requestsLastMinute}</dd></div>
         <div><dt>账号 RPM 上限</dt><dd>{data.accountRpmLimit ?? '未配置'}</dd></div>
+        {data.accountTpmLimit!=null&&<div><dt>账号 TPM 上限</dt><dd>{data.accountTpmLimit.toLocaleString('zh-CN')}</dd></div>}
+        {data.accountConcurrentLimit!=null&&<div><dt>账号并发上限</dt><dd>{data.accountConcurrentLimit}</dd></div>}
         <div><dt>已占用密钥名额</dt><dd>{data.occupiedKeySlots}</dd></div>
         <div><dt>密钥名额上限</dt><dd>{data.keySlotLimit ?? '未配置'}</dd></div>
         <div><dt>启用且未到期的密钥</dt><dd>{data.activeKeys}</dd></div>

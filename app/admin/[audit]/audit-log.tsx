@@ -19,7 +19,7 @@ const actions:Record<string,string> = {
   'model.group_state':'变更分组状态','model.rate_publish':'发布费率',
   'redeem.issue':'签发兑换码','redeem.void':'作废兑换码','redeem.credit':'兑换码入账','user.state':'变更账号状态','user.role':'变更用户角色',
   'user.delete':'删除账号','user.invite_started':'开始签发邀请','user.invite_finished':'邀请签发结果',
-  'user.invite_reconciled':'邀请核对','pricing.publish':'分组与工具定价','settings.publish':'发布系统设置','settings.rollback':'回退系统设置','other':'其他操作',
+  'user.invite_reconciled':'邀请核对','quota.publish':'发布速率限制与配额','pricing.publish':'分组与工具定价','settings.publish':'发布系统设置','settings.rollback':'回退系统设置','other':'其他操作',
 };
 const detailLabels:Record<string,string> = {before:'变更前',after:'变更后',codeId:'兑换码 ID',channelId:'渠道 ID',
   operationId:'操作编号',receiptId:'钱包收据 ID',modelId:'模型 ID',groupId:'分组 ID',rateId:'费率 ID',versionId:'版本 ID',amountMicros:'金额（微美元）',

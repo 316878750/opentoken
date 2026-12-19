@@ -2,6 +2,7 @@ import {directory,directoryChange,changeEntry} from './admin-directory';
 import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import * as z from 'zod';
+import { readAdminQuota,publishQuota,quotaInput } from './admin-quota';
 import { readPricing,writePricing,pricingInput } from './admin-pricing';
 import { readSettings, settingsChange, settingsPage, writeSettings, siteDisplay } from './admin-settings';
 import { adminAccess, hasRecentAdminAuth, recordLoginEvent, setRecentAdminAuth } from './admin';
@@ -206,6 +207,11 @@ export async function handle(req: NextRequest) {
     const user = await sessionUser(token);
     if (!user) throw new Fault(401,'session_required','请先登录。');
     if(route==='GET /api/security')return json(await securityStatus(user));
+    if (route==='GET /api/admin/quota')return json(await readAdminQuota(user));
+    if (route==='POST /api/admin/quota'){
+      const saved=await publishQuota(user,parse(quotaInput,await body(req,65536)),hasRecentAdminAuth(req,token));
+      return json(saved,200,saved.requestId);
+    }
     if (route==='GET /api/admin/pricing')return json(await readPricing(user));
     if (route==='POST /api/admin/pricing'){
       const saved=await writePricing(user,parse(pricingInput,await body(req,262144)),hasRecentAdminAuth(req,token));

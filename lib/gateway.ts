@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { after } from 'next/server';
 import { digest, lockAccount, store, transaction } from './data';
+import { quotaDenial,quotaKeyDenial } from './quota';
 import { ingressBaseUrl, ipPolicyAvailable } from './key-source';
 import { channelCredentialRefs,channelCredentials, channelRoutingLock, type ChannelCredential } from './channel-credentials';
 import { channelFailure, failoverOpened, failoverReset, selectRoute, shouldFailover } from './channel-routing';
@@ -122,7 +123,7 @@ export async function createKey(user: string, name: string, groupId: string, rpm
     const wallet = await tx.query(`SELECT 1 FROM gateway.wallets WHERE user_id=$1
       AND gateway.account_access(user_id) IS NOT NULL FOR UPDATE`,[user]);
     if (!wallet.rowCount) throw new Fault(401,'session_required','请重新登录。');
-    await requireKeySlot(tx,user);
+    await requireKeySlot(tx,user,groupId);
     return tx.query<{id:string}>(`INSERT INTO gateway.api_keys (user_id,group_id,name,public_prefix,secret_digest,rpm_limit,spend_cap_micros,expires_at,allowed_ips)
       SELECT $2,group_id,$3,$4,$5,$6,$7,$9::timestamptz,$10::inet[] FROM (${availableRateQuery} AND g.id=$8 AND EXISTS (SELECT 1 FROM gateway.group_terms($2) t WHERE t.group_id=g.id AND t.allowed) LIMIT 1) available RETURNING id`,
       [routeParameters(await channelCredentialRefs(tx)),user,name,prefix,await digest('api-key',secret),rpm,cap,groupId,policy.expiresAt,policy.allowedIps??[]]);
@@ -189,8 +190,8 @@ export async function updateKey(user: string, id: string, status: 'active' | 'di
   const {rows}=await transaction(async tx=>{
     await tx.query('SELECT 1 FROM gateway.wallets WHERE user_id=$1 FOR UPDATE',[user]);
     if (status==='active') {
-      const {rows:[key]}=await tx.query<{status:string}>("SELECT status FROM gateway.api_keys WHERE user_id=$1 AND id=$2",[user,id]);
-      if (key?.status==='disabled') await requireKeySlot(tx,user);
+      const {rows:[key]}=await tx.query<{status:string;group_id:string}>("SELECT status,group_id FROM gateway.api_keys WHERE user_id=$1 AND id=$2",[user,id]);
+      if (key?.status==='disabled') await requireKeySlot(tx,user,key.group_id);
     }
     return tx.query(`UPDATE gateway.api_keys SET status=$3,updated_at=now()
       WHERE user_id=$1 AND id=$2 AND (status<>'revoked' OR $3='revoked') RETURNING id`,[user,id,status]);
@@ -198,11 +199,13 @@ export async function updateKey(user: string, id: string, status: 'active' | 'di
   if (!rows.length) throw new Fault(404,'key_not_found','找不到可操作的密钥。');
 }
 
-async function requireKeySlot(tx:import('pg').PoolClient,user:string) {
+async function requireKeySlot(tx:import('pg').PoolClient,user:string,group:string) {
   const {rows:[limit]}=await tx.query<{full:boolean}>(`SELECT active_keys<=(
     SELECT count(*) FROM gateway.api_keys WHERE user_id=$1 AND status='active') AS full
     FROM gateway.sandbox_billing_limits($1)`,[user]);
   if (limit?.full) throw new Fault(409,'plan_key_limit','已达到套餐的可用密钥上限。');
+  const denied=await quotaKeyDenial(tx,user,group);
+  if(denied)throw new Fault(409,'quota_'+denied.scope+'_keys','已达到可用密钥名额。');
 }
 
 type Key = { id: string; user_id: string; group_id: string; status: string; rpm_limit: number;
@@ -313,11 +316,18 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
       FROM gateway.sandbox_billing_limits($1)`,[key.user_id,key.id]);
     if (tier && !tier.key_allowed) throw new Fault(403,'plan_key_limit','此密钥已超过当前套餐的可用密钥范围。');
     if (tier?.full) throw new Fault(429,'account_rate_limit','已达到账号每分钟请求上限。');
+    const reservedTokens=quote.max_context_tokens+body.max_completion_tokens;
+    const denied=await quotaDenial(tx,key.user_id,key.group_id,quote.model_id,reservedTokens);
+    if(denied){
+      const scope={global:'平台',account:'账号',group:'分组',model:'模型'}[denied.scope];
+      const metric={rpm:'每分钟请求次数',tpm:'每分钟 Token 数',concurrent:'并发请求数'}[denied.metric];
+      throw new Fault(429,'quota_'+denied.scope+'_'+denied.metric,'已达到'+scope+metric+'上限。');
+    }
     const { rows:[entry] } = await tx.query<{id:string}>(`INSERT INTO gateway.usage_requests
-      (user_id,key_id,group_id,model_id,rate_id,upstream_model_snapshot,idempotency_key,request_fingerprint,reserved_micros,status,updated_at,channel_version_id,effective_multiplier_bps)
-      SELECT $1,$2,$3,$4,$5,$6,$7,decode($8,'hex'),$9,'dispatched',clock_timestamp(),$10,$11
+      (user_id,key_id,group_id,model_id,rate_id,upstream_model_snapshot,idempotency_key,request_fingerprint,reserved_micros,status,updated_at,channel_version_id,effective_multiplier_bps,reserved_tokens,created_at)
+      SELECT $1,$2,$3,$4,$5,$6,$7,decode($8,'hex'),$9,'dispatched',clock_timestamp(),$10,$11,$12,clock_timestamp()
       FROM gateway.api_keys WHERE id=$2 AND (expires_at IS NULL OR expires_at>clock_timestamp()) RETURNING id`,
-      [key.user_id,key.id,key.group_id,quote.model_id,quote.rate_id,quote.upstream_model,retry,fingerprint,reserve.toString(),quote.channel_version_id,quote.multiplier]);
+      [key.user_id,key.id,key.group_id,quote.model_id,quote.rate_id,quote.upstream_model,retry,fingerprint,reserve.toString(),quote.channel_version_id,quote.multiplier,reservedTokens]);
     if (!entry) throw new Fault(401,'key_expired','API 密钥已到期。');
     await tx.query('UPDATE gateway.wallets SET held_micros=held_micros+$2,updated_at=now() WHERE user_id=$1',[key.user_id,reserve.toString()]);
     await tx.query('UPDATE gateway.api_keys SET held_micros=held_micros+$2,updated_at=now() WHERE id=$1',[key.id,reserve.toString()]);

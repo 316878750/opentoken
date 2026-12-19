@@ -23,9 +23,13 @@ export async function dashboard(user: string, tz: string) {
   )
   SELECT balance_micros::text AS "balanceMicros",held_micros::text AS "heldMicros",refund_held_micros::text AS "refundHeldMicros",
     (balance_micros-held_micros-refund_held_micros)::text AS "availableMicros",now() AS "asOf",
-    keys.*,limits.rpm AS "accountRpmLimit",limits.active_keys AS "keySlotLimit",totals.*
+    keys.*,least(limits.rpm,quota.rpm) AS "accountRpmLimit",least(limits.active_keys,quota.keys) AS "keySlotLimit",
+    quota.tpm AS "accountTpmLimit",quota.concurrent AS "accountConcurrentLimit",totals.*
   FROM gateway.wallets CROSS JOIN totals CROSS JOIN keys
-  LEFT JOIN gateway.sandbox_billing_limits($1) limits ON true WHERE user_id=$1`,[user,tz]);
+  LEFT JOIN gateway.sandbox_billing_limits($1) limits ON true
+  LEFT JOIN jsonb_to_recordset(gateway.quota_rules()) quota(scope text,target uuid,rpm integer,tpm integer,concurrent integer,keys integer)
+    ON quota.scope='account' AND quota.target=$1
+  WHERE user_id=$1`,[user,tz]);
   return row;
 }
 

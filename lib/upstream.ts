@@ -73,7 +73,7 @@ async function fetchCompletion(input:CompletionInput,upstream:LiveUpstream,strea
       body:JSON.stringify({...upstream.parameters,model:upstream.model,messages:input.messages,[upstream.tokenField]:input.max_completion_tokens,
         stream,...(stream ? {stream_options:{include_usage:true}} : {}),
         ...(upstream.mode==='official' ? {reasoning_effort:'none',service_tier:'default',store:false} : {})}),
-      redirect:'error',signal:AbortSignal.timeout(25000),
+      redirect:'error',signal:AbortSignal.timeout((upstream.timeoutSeconds??25)*1000),
     });
   } catch (error) {
     throw new UpstreamError('review',null,timedOut(error) ? 'timeout' : 'upstream_unavailable',networkHint(error));

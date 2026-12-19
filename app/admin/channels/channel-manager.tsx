@@ -10,22 +10,22 @@ import { ActionFeedback } from '../list-controls';
 const endpoint = '/api/admin/channels';
 const statusLabels:Record<string,string> = {pending:'测试中',passed:'通过',auth_failed:'鉴权失败',model_unavailable:'模型不可用',
   timeout:'超时',upstream_unavailable:'上游不可用',unverified:'结果待确认'};
-type Report={status:string;elapsedMs:number;hint?:string;disabled?:boolean};
-const explain=(r:Report)=>[r.hint,r.disabled?'当前版本已自动禁用。':''].filter(Boolean).join(' ');
+type Report={status:string;elapsedMs:number;hint?:string;disabled?:boolean;recovered?:boolean};
+const explain=(r:Report)=>[r.hint,r.disabled?'当前版本已自动禁用。':'',r.recovered?'渠道已自动恢复。':''].filter(Boolean).join(' ');
 type Pair = {model:string;group:string};
 type TestModel = {upstreamModel:string;responseModel?:string;streaming:boolean;tokenField:'max_tokens'|'max_completion_tokens'};
 type Binding = Pair & TestModel;
 type Policy = {priority:number;weight:number;automaticFailover:boolean;standbyChannelId?:string;failoverThreshold?:number;
   failoverCooldownSeconds?:number;autoPublishModels:string[];autoPublishGroup?:string;discoveryIntervalMinutes?:number};
 type Options={
-  organization?:string;tag?:string;autoDisable?:boolean;
+  organization?:string;tag?:string;autoDisable?:boolean;autoRecover?:boolean;timeoutSeconds?:number;
   parameters?:Record<string,number>;headers?:Record<string,string>;
   selection?:{models:string[];groups:string[];redirects:Record<string,string>;defaultModel?:string}
 };
 export type Draft = Options & {name:string;credentialRef:string;notes?:string;bindings:Binding[];policy:Policy;testModel?:TestModel};
 type Version = Options & {id:string;name:string;type:string;bindings:(Pair & Partial<TestModel>)[];probes:{binding:number;status:string;elapsedMs:number|null}[];
   publishedAt:string|null;endpoint?:string|null;credentialAvailable?:boolean;credentialRef?:string;policy?:Policy;testModel?:TestModel};
-export type Channel = {id:string;enabled:boolean;active:Version|null;draft:Version|null;history:Version[]};
+export type Channel = {id:string;enabled:boolean;autoDisabledAt?:string|null;active:Version|null;draft:Version|null;history:Version[]};
 export type ChannelData = {items:Channel[];canWrite:boolean;options?:(Pair & {upstreamModel:string})[];credentials?:Credential[];
   legacy?:(Pair & {status:'managed'|'ready'|'mismatch';credentialRegistered:boolean})[];
   tags?:{tag:string;count:number}[];policyExecution?:'weighted_failover'};
@@ -91,7 +91,7 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
     view(copy?'':channel?.id??'','detail');
     setEditing(copy?'':channel?.id??'');
     setDraft(previous ? {name:copy?previous.name.slice(0,75)+' 副本':previous.name,credentialRef:previous.credentialRef,bindings:previous.bindings,
-      organization:previous.organization,headers:previous.headers,parameters:previous.parameters,selection:previous.selection,tag:previous.tag,autoDisable:previous.autoDisable,
+      organization:previous.organization,headers:previous.headers,parameters:previous.parameters,selection:previous.selection,tag:previous.tag,autoDisable:previous.autoDisable,autoRecover:previous.autoRecover,timeoutSeconds:previous.timeoutSeconds,
       policy:previous.policy,notes:previous.notes,testModel:previous.testModel} : emptyDraft());
   }
 
@@ -204,10 +204,11 @@ export function ChannelManager({timeZone}:{timeZone:string}) {
         :<ActionFeedback busy={busy} message={notice} error={error}/>}
       {section==='detail' && <>
       <p>当前生效版本 {selected.enabled ? selected.active?.id : '无'}</p>
+      {selected.autoDisabledAt&&<p className="tip">鉴权失败后已自动禁用。{selected.active?.autoRecover?'该版本全部绑定重新通过测试后可自动恢复。':'可重新测试后手动启用。'}</p>}
       <p>草稿版本 {currentDraft.id}{currentDraft.endpoint && <> · {currentDraft.endpoint}</>}</p>
       {data?.canWrite && <button onClick={()=>openDraft(selected)}>编辑或轮换密钥</button>}
       </>}
-      {section==='disable' && selected.enabled && selected.active && data?.canWrite && <>
+      {section==='disable' && (selected.enabled||selected.autoDisabledAt) && selected.active && data?.canWrite && <>
         <p className="tip">以下绑定将停止接收新请求，原环境配置不会自动恢复。已受理的调用仍会结算。</p>
         <ul>{affected(selected.active)}</ul>
         <label>变更原因<input maxLength={160} value={reason} onChange={e=>setReason(e.target.value)}/></label>

@@ -18,6 +18,7 @@ type Rate = {
   output_rate: string; multiplier: number; group_name: string; in_sync:boolean;
   route_mode:'official'|'compatible'|null; streaming:boolean; channel_version_id:string|null; credential_ref:string|null;
   parameters?:Record<string,number>;headers?:Record<string,string>;organization:string|null; response_model:string|null; token_field:LiveUpstream['tokenField']|null;
+  timeout_seconds:number|null; auto_disable:boolean; routing_generation:number|null;
   channel_id:string|null; priority:number; weight:number; automatic_failover:boolean; standby_channel_id:string|null;
   failover_threshold:number; failover_cooldown_seconds:number; consecutive_failures:number; cooldown_until:string|Date|null;
 };
@@ -34,6 +35,8 @@ const rateQuery = `SELECT r.id AS rate_id, m.id AS model_id, g.id AS group_id, m
   coalesce(managed.streaming AND ($1::jsonb->>'managedStreaming')='true',route.streaming,false) AS streaming,
   channel_version.config->'parameters' AS parameters,channel_version.config->'headers' AS headers,
   channel_version.config->>'organization' AS organization,managed.version_id AS channel_version_id,managed.credential_ref,managed.response_model,managed.token_field,
+  (channel_version.config->>'timeoutSeconds')::integer AS timeout_seconds,
+  coalesce((channel_version.config->>'autoDisable')::boolean,false) AS auto_disable,channel_state.routing_generation,
   managed.channel_id,coalesce(managed.priority,0) AS priority,coalesce(managed.weight,100) AS weight,
   coalesce(managed.automatic_failover,false) AS automatic_failover,managed.standby_channel_id,
   coalesce(managed.failover_threshold,3) AS failover_threshold,coalesce(managed.failover_cooldown_seconds,60) AS failover_cooldown_seconds,
@@ -44,6 +47,7 @@ const rateQuery = `SELECT r.id AS rate_id, m.id AS model_id, g.id AS group_id, m
   JOIN gateway.model_rates source ON source.id=coalesce(r.source_rate_id,r.id)
   LEFT JOIN gateway.channel_runtime_routes managed ON managed.model_id=m.id AND managed.group_id=g.id
   LEFT JOIN gateway.channel_versions channel_version ON channel_version.id=managed.version_id
+  LEFT JOIN gateway.channels channel_state ON channel_state.id=managed.channel_id
   LEFT JOIN jsonb_to_recordset($1::jsonb->'legacy') AS route(alias text, model text, group_code text, mode text,
     max_context integer, max_output integer, input_rate bigint, cache_rate bigint, output_rate bigint, multiplier integer,streaming boolean)
     ON route.alias=m.code AND route.model=m.upstream_model AND route.group_code=g.code
@@ -70,7 +74,7 @@ function managedUpstream(rate:Rate,credentials:ChannelCredential[]):LiveUpstream
   const credential = credentials.find(entry=>entry.ref===rate.credential_ref);
   if (!credential || !rate.response_model || !rate.token_field) throw new Error('Invalid managed route');
   return {mode:credential.type,parameters:rate.parameters,headers:rate.headers,organization:rate.organization??undefined,alias:rate.model,model:rate.upstream_model,responseModel:rate.response_model,
-    registeredInConsole:credential.registeredInConsole,endpoint:credential.endpoint,apiKey:credential.apiKey,tokenField:rate.token_field,maxContextTokens:rate.max_context_tokens,
+    registeredInConsole:credential.registeredInConsole,timeoutSeconds:rate.timeout_seconds??undefined,endpoint:credential.endpoint,apiKey:credential.apiKey,tokenField:rate.token_field,maxContextTokens:rate.max_context_tokens,
     maxOutputTokens:rate.max_output_tokens,streaming:rate.streaming,inputMicros:rate.input_rate,
     cacheMicros:rate.cache_rate,outputMicros:rate.output_rate,groups:[]};
 }
@@ -339,11 +343,12 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
 
 // Recheck under the same lock used by channel activation. A late result must
 // settle its own bill without changing the health of a replacement route.
-async function stillServing(tx: import('pg').PoolClient, rate: Rate) {
-  await tx.query('SELECT pg_advisory_xact_lock_shared($1)',[channelRoutingLock]);
-  const result = await tx.query(`SELECT 1 FROM gateway.channel_runtime_routes
-    WHERE channel_id=$1 AND model_id=$2 AND group_id=$3 AND version_id=$4 AND effective`,
-  [rate.channel_id,rate.model_id,rate.group_id,rate.channel_version_id]);
+async function stillServing(tx: import('pg').PoolClient, rate: Rate,exclusive=false) {
+  const lock=exclusive?'pg_advisory_xact_lock':'pg_advisory_xact_lock_shared';
+  await tx.query(`SELECT ${lock}($1)`,[channelRoutingLock]);
+  const result = await tx.query(`SELECT 1 FROM gateway.channel_runtime_routes r JOIN gateway.channels c ON c.id=r.channel_id
+    WHERE r.channel_id=$1 AND r.model_id=$2 AND r.group_id=$3 AND r.version_id=$4 AND r.effective AND c.routing_generation=$5`,
+  [rate.channel_id,rate.model_id,rate.group_id,rate.channel_version_id,rate.routing_generation]);
   return result.rowCount===1;
 }
 
@@ -351,11 +356,19 @@ async function stillServing(tx: import('pg').PoolClient, rate: Rate) {
 // the billing outcome of the request that revealed the failure.
 async function noteChannelFailure(key: Key, rate: Rate, error: UpstreamError) {
   if (!rate.channel_id || !rate.channel_version_id || !rate.model_id || !rate.group_id) return;
-  if (!shouldFailover({automaticFailover: rate.automatic_failover, standbyChannelId: rate.standby_channel_id})) return;
+  const disable=rate.auto_disable&&error.category==='auth_failed';
+  if (!disable&&!shouldFailover({automaticFailover:rate.automatic_failover,standbyChannelId:rate.standby_channel_id})) return;
   if (!channelFailure(error.status, error.category)) return;
   try {
     await transaction(async tx => {
-      if (!await stillServing(tx,rate)) return;
+      if (!await stillServing(tx,rate,disable)) return;
+      if(disable){
+        await tx.query(`UPDATE gateway.channels SET enabled=false,auto_disabled_at=clock_timestamp(),
+          routing_generation=routing_generation+1 WHERE id=$1`,[rate.channel_id]);
+        await tx.query('SELECT gateway.audit_channel($1,$2,$3,$4,$5,$6)',[key.user_id,randomUUID(),'channel.failover','success',
+          'runtime_auth_failed',JSON.stringify({channelId:rate.channel_id,versionId:rate.channel_version_id})]);
+        return;
+      }
       const { rows:[current] } = await tx.query<{consecutive_failures:number; cooldown_until:Date|string|null}>(
         `INSERT INTO gateway.channel_failover(channel_id,model_id,group_id,consecutive_failures,last_failure_at,updated_at)
           VALUES ($1,$2,$3,1,clock_timestamp(),clock_timestamp())

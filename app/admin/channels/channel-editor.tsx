@@ -266,8 +266,14 @@ export function ChannelEditor({data,editing,initial,close,refresh,saved}:Props){
           <button type="button" onClick={apply}>应用到草稿</button><button type="button" onClick={()=>{edit(null);fail('');}}>取消编辑</button>
         </>}
         <small>键为请求中的模型名称，值为要替换的模型名称。可用「模型:分组」单独指定。</small></div>
-        <label><input type="checkbox" role="switch" checked={draft.autoDisable??true} onChange={e=>set({...draft,autoDisable:e.target.checked})}/>是否自动禁用</label>
-        <small>仅当管理员测试生效绑定且鉴权被拒时自动禁用。独立测试和其他草稿不影响当前路由。</small>
+        <label><input type="checkbox" role="switch" checked={draft.autoDisable??true} onChange={e=>set({...draft,autoDisable:e.target.checked,autoRecover:e.target.checked?draft.autoRecover:false})}/>是否自动禁用</label>
+        <small>当前版本的请求或绑定测试收到鉴权拒绝时禁用渠道。其他异常沿用故障切换冷却。</small>
+        <label><input type="checkbox" role="switch" disabled={draft.autoDisable===false} checked={draft.autoRecover??false}
+          onChange={e=>set({...draft,autoRecover:e.target.checked})}/>巡检通过后自动恢复</label>
+        <small>仅恢复自动禁用的版本。当前费率的全部绑定均须在禁用后通过测试。手动停用后由管理员重新启用。</small>
+        <label>上游超时（秒）<input type="number" min={1} max={25} step={1} placeholder="默认 25"
+          value={draft.timeoutSeconds??''} onChange={e=>set({...draft,timeoutSeconds:e.target.value===''?undefined:e.target.valueAsNumber})}/></label>
+        <small>适用于每次绑定测试及流式或非流式调用，从发送请求到响应结束。</small>
         <label>默认测试模型<input list="provider-models" value={test} placeholder="不填则为模型列表第一个" onChange={e=>{testWith(e.target.value);expect('');}}/></label>
         <datalist id="selected-models">{models.map(m=><option key={m}>{m}</option>)}</datalist>
         <datalist id="provider-models">{unique([...discovered,...models]).map(m=><option key={m}>{m}</option>)}</datalist>

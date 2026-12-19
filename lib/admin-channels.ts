@@ -25,10 +25,10 @@ export const channelDraftInput = z.strictObject({name:z.string().trim().min(1).m
     presence_penalty:z.number().min(-2).max(2).optional(),frequency_penalty:z.number().min(-2).max(2).optional(),seed:z.int().optional()}).optional(),
   headers:z.strictObject({'OpenAI-Project':z.string().regex(/^proj_[A-Za-z0-9_-]{1,100}$/).optional(),
     'X-Title':z.string().regex(/^[A-Za-z0-9 ._-]{1,80}$/).optional()}).optional(),
-  organization,autoDisable:z.boolean().optional(),tag:z.string().trim().max(48).optional(),
+  organization,autoDisable:z.boolean().optional(),autoRecover:z.boolean().optional(),timeoutSeconds:z.int().min(1).max(25).optional(),tag:z.string().trim().max(48).optional(),
   selection:z.strictObject({defaultModel:upstreamId.optional(),models:z.array(upstreamId).max(100),groups:z.array(slug).max(20),
     redirects:z.record(z.string().regex(/^[A-Za-z0-9][\w./:@-]{0,192}$/),upstreamId).refine(m=>Object.keys(m).length<=100)}).optional(),
-  policy,notes:z.string().trim().max(300).optional()});
+  policy,notes:z.string().trim().max(300).optional()}).refine(d=>!d.autoRecover||d.autoDisable===true);
 export const channelProbeInput = z.strictObject({versionId:z.uuid(),binding:z.int().min(-1).max(19)});
 export const credentialInput = z.strictObject({operationId:z.uuid(),type:z.enum(['official','compatible']),
   baseUrl:z.string().trim().max(500),apiKey:z.string().trim().min(1).max(4096).regex(/^[\x21-\x7e]+$/)});
@@ -48,7 +48,7 @@ export type ChannelPatrol = {scope:'all'|'enabled';items:ChannelPatrolResult[];
   summary:{total:number;succeeded:number;failed:number}};
 export type ChannelHealthDay = {date:string;probesPassed:number;probesFailed:number;requests:number;settled:number;
   released:number;review:number;chargedMicros:string;averageMs:number|null};
-export type ChannelHealthItem = {id:string;name:string;enabled:boolean;versionId:string|null;
+export type ChannelHealthItem = {id:string;name:string;enabled:boolean;autoDisabledAt:Date|null;versionId:string|null;
   probes:{total:number;passed:number;failed:number;successRate:number|null;averageMs:number|null;
     lastStatus:string|null;lastAt:string|null;lastElapsedMs:number|null};
   traffic:{requests:number;settled:number;released:number;review:number;chargedMicros:string;
@@ -61,7 +61,7 @@ type Config = Omit<Draft,'name'|'credentialRef'>;
 type Binding = z.infer<typeof binding>;
 type Version = {id:string;channel_id:string;name:string;credential_ref:string;credential_fingerprint:string;
   adapter:ChannelCredential['type'];config:Config;published_at:string|null};
-type Channel = {id:string;draft_version_id:string;active_version_id:string|null;enabled:boolean};
+type Channel = {id:string;draft_version_id:string;active_version_id:string|null;enabled:boolean;auto_disabled_at:Date|null;routing_generation:number};
 type Probe = {binding:number;status:string;elapsedMs:number|null};
 type Action = 'create'|'edit'|'probe_started'|'probe_finished'|'enable'|'disable'|'rollback';
 type PricedBinding = {model_id:string;group_id:string;idx:number;rate_id:string;input_rate:string;cache_rate:string;
@@ -117,7 +117,7 @@ async function validatePolicy(tx:PoolClient,channelId:string,config:Config) {
   }
   if (spec.standbyChannelId) {
     const { rows:[standby] } = await tx.query<{config:Config}>(`SELECT v.config FROM gateway.channels c
-      JOIN gateway.channel_versions v ON v.id=coalesce(CASE WHEN c.enabled THEN c.active_version_id END,c.draft_version_id)
+      JOIN gateway.channel_versions v ON v.id=coalesce(CASE WHEN c.enabled OR c.auto_disabled_at IS NOT NULL THEN c.active_version_id END,c.draft_version_id)
       WHERE c.id=$1`,[spec.standbyChannelId]);
     if (!standby || (spec.automaticFailover && (!bindings.length || bindings.some(item=>!standby.config.bindings.some(
       candidate=>candidate.model===item.model && candidate.group===item.group && (!item.streaming || candidate.streaming)))))) {
@@ -247,7 +247,7 @@ export async function listChannels(userId:string) {
   };
   const items = rows.map(channel=>{
     const versions = channel.versions.map(summarize);
-    return {id:channel.id,enabled:channel.enabled,active:versions.find(version=>version.id===channel.active_version_id)??null,
+    return {id:channel.id,enabled:channel.enabled,autoDisabledAt:channel.auto_disabled_at,active:versions.find(version=>version.id===channel.active_version_id)??null,
       draft:versions.find(version=>version.id===channel.draft_version_id)??null,
       history:canWrite ? versions.filter(version=>version.publishedAt) : []};
   });
@@ -358,13 +358,14 @@ export async function bulkChannels(userId:string,input:z.infer<typeof channelBul
 
 export async function probeChannel(userId:string,channelId:string,{versionId,binding:index}:z.infer<typeof channelProbeInput>) {
   const probeId = randomUUID();
-  const {candidate,credential,price,organization,autoDisable,parameters,headers} = await transaction(async tx=>{
+  const {candidate,credential,price,version,generation,parameters,headers} = await transaction(async tx=>{
     await requireAdmin(tx,userId);
     await tx.query('SELECT pg_advisory_xact_lock_shared(961020032)');
     const sandbox = await tx.query('SELECT 1 FROM gateway.stripe_sandbox WHERE enabled');
     if (sandbox.rowCount || process.env.ENABLE_OPENAI!=='1') throw new Fault(409,'channel_probe_disabled','当前环境已关闭真实上游请求。');
     const version = await getVersion(tx,channelId,versionId);
     const credential = effectiveCredential(version,await channelCredentials(tx));
+    const {rows:[channel]}=await tx.query<Channel>('SELECT routing_generation FROM gateway.channels WHERE id=$1',[channelId]);
     const candidate = index===-1 ? version.config.testModel : version.config.bindings[index];
     if (!candidate) throw new Fault(400,'channel_probe_model_missing','请选择该版本中的测试模型。');
     if (candidate.streaming && process.env.ENABLE_UPSTREAM_STREAMING!=='1') {
@@ -377,11 +378,11 @@ export async function probeChannel(userId:string,channelId:string,{versionId,bin
       VALUES ($1,$2,$3,$4,'pending') ON CONFLICT DO NOTHING`,[probeId,versionId,index,price?.rate_id??null]);
     if (!rowCount) throw new Fault(409,'channel_probe_pending','该模型已有未完成的测试。');
     await audit(tx,userId,probeId,'probe_started','test_started',{channelId,versionId,probeId,binding:index});
-    return {candidate,credential,price,parameters:version.config.parameters,headers:version.config.headers,organization:version.config.organization,autoDisable:version.config.autoDisable};
+    return {candidate,credential,price,version,generation:channel.routing_generation,parameters:version.config.parameters,headers:version.config.headers};
   });
 
   const maxTokens = Math.min(price?.max_output_tokens??8,8);
-  const upstream:LiveUpstream = {mode:credential.type,organization,parameters,headers:headers as Record<string,string>|undefined,endpoint:credential.endpoint,apiKey:credential.apiKey,
+  const upstream:LiveUpstream = {mode:credential.type,organization:version.config.organization,timeoutSeconds:version.config.timeoutSeconds,parameters,headers:headers as Record<string,string>|undefined,endpoint:credential.endpoint,apiKey:credential.apiKey,
     registeredInConsole:credential.registeredInConsole,
     model:candidate.upstreamModel,responseModel:candidate.responseModel??candidate.upstreamModel,tokenField:candidate.tokenField,
     streaming:candidate.streaming,alias:candidate.upstreamModel,groups:[],maxContextTokens:128,maxOutputTokens:maxTokens,
@@ -400,25 +401,61 @@ export async function probeChannel(userId:string,channelId:string,{versionId,bin
     status = error instanceof UpstreamError ? error.category : 'unverified';
   }
   const elapsedMs = Date.now()-started;
-  let disabled=false;
+  let disabled=false,recovered=false;
+  const mayDisable=index>=0&&status==='auth_failed'&&version.config.autoDisable;
+  const mayRecover=index>=0&&status==='passed'&&version.config.autoRecover;
   const requestId = randomUUID();
   await transaction(async tx=>{
+    if(mayDisable||mayRecover){
+      await tx.query('SELECT pg_advisory_xact_lock_shared(961020032)');
+      await tx.query('SELECT pg_advisory_xact_lock($1)',[channelRoutingLock]);
+    }
     const updated = await tx.query(`UPDATE gateway.channel_probes SET status=$2,elapsed_ms=$3,finished_at=clock_timestamp(),cache_usage_verified=$4
       WHERE id=$1 AND status='pending'`,[probeId,status,elapsedMs,cacheVerified]);
     if (!updated.rowCount) throw new Fault(409,'channel_probe_finished','测试结果已失效，请查询最新状态。');
-    if(autoDisable && index>=0 && status==='auth_failed'){
-      await tx.query('SELECT pg_advisory_xact_lock($1)',[channelRoutingLock]);
+    if(mayDisable||mayRecover){
       const active=await getChannel(tx,channelId);
-      if(active.enabled && active.active_version_id===versionId){
+      if(active.active_version_id===versionId&&active.routing_generation===generation){
         await requireAdmin(tx,userId);
-        await tx.query('UPDATE gateway.channels SET enabled=false WHERE id=$1',[channelId]);
-        await audit(tx,userId,randomUUID(),'disable','probe_auth_failed',{channelId,versionId,probeId,before:true,after:false});
-        disabled=true;
+        if(mayDisable&&active.enabled){
+          await tx.query(`UPDATE gateway.channels SET enabled=false,auto_disabled_at=clock_timestamp(),
+            routing_generation=routing_generation+1 WHERE id=$1`,[channelId]);
+          await audit(tx,userId,randomUUID(),'disable','probe_auth_failed',{channelId,versionId,probeId,before:true,after:false});
+          disabled=true;
+        }else if(mayRecover&&active.auto_disabled_at){
+          recovered=await recoverChannel(tx,active,version,userId);
+        }
       }
     }
     await audit(tx,userId,requestId,'probe_finished',status,{channelId,versionId,probeId,binding:index,elapsedMs},status==='passed'?'success':'denied');
   });
-  return {probeId,status,elapsedMs,requestId,disabled,hint};
+  return {probeId,status,elapsedMs,requestId,disabled,recovered,hint};
+}
+
+// Restore the same published version after every current binding passes a
+// fresh probe. A manual stop clears the marker and always takes precedence.
+async function recoverChannel(tx:PoolClient,channel:Channel,version:Version,userId:string) {
+  if(process.env.ENABLE_OPENAI!=='1'||(await tx.query('SELECT 1 FROM gateway.stripe_sandbox WHERE enabled')).rowCount)return false;
+  let bindings:PricedBinding[];
+  try{
+    effectiveCredential(version,await channelCredentials(tx));
+    await validatePolicy(tx,channel.id,version.config);
+    bindings=await resolveBindings(tx,version.config.bindings);
+  }catch(error){if(error instanceof Fault)return false;throw error;}
+  if(!bindings.length)return false;
+  const {rows:probes}=await tx.query<{binding:number;status:string;rate_id:string;cache_usage_verified:boolean;fresh:boolean}>(`
+    SELECT DISTINCT ON (binding) binding,status,rate_id,cache_usage_verified,
+      started_at >= (SELECT auto_disabled_at FROM gateway.channels WHERE id=$2) AS fresh
+    FROM gateway.channel_probes WHERE version_id=$1 ORDER BY binding,started_at DESC,id DESC`,[version.id,channel.id]);
+  if(bindings.some(item=>!probes.some(p=>p.binding===item.idx&&p.fresh&&p.status==='passed'&&p.rate_id===item.rate_id&&
+    (version.adapter!=='compatible'||item.input_rate===item.cache_rate||p.cache_usage_verified))))return false;
+  await tx.query(`UPDATE gateway.channel_failover SET consecutive_failures=0,cooldown_until=NULL,updated_at=clock_timestamp()
+    WHERE channel_id=$1`,[channel.id]);
+  await tx.query(`UPDATE gateway.channels SET enabled=true,auto_disabled_at=NULL,routing_generation=routing_generation+1
+    WHERE id=$1`,[channel.id]);
+  await tx.query('SELECT gateway.audit_channel($1,$2,$3,$4,$5,$6)',[userId,randomUUID(),'channel.failover','success','probe_recovered',
+    JSON.stringify({channelId:channel.id,versionId:version.id,bindings:bindings.length})]);
+  return true;
 }
 
 export async function patrolChannels(userId:string,input:z.infer<typeof channelPatrolInput>,recent:boolean) {
@@ -426,14 +463,19 @@ export async function patrolChannels(userId:string,input:z.infer<typeof channelP
   if (role!=='system_admin') throw new Fault(403,'channel_forbidden','当前账号没有渠道管理权限。');
   if (!recent) throw new Fault(403,'admin_recent_auth_required','请重新登录后再执行全站巡检。');
   const {db} = await store();
-  const {rows:channels} = await db.query<{id:string;enabled:boolean;draft_version_id:string|null;active_version_id:string|null;name:string|null}>(
-    `SELECT c.id,c.enabled,c.draft_version_id,c.active_version_id,coalesce(v.name,c.id::text) AS name FROM gateway.channels c
-     LEFT JOIN gateway.channel_versions v ON v.id=coalesce(CASE WHEN c.enabled THEN c.active_version_id END,c.draft_version_id)
-     ${input.scope==='enabled'?'WHERE c.enabled':''} ORDER BY c.created_at DESC,c.id DESC`);
+  const {rows:channels} = await db.query<{id:string;enabled:boolean;draft_version_id:string|null;active_version_id:string|null;name:string|null;recoverable:boolean}>(
+    `SELECT c.id,c.enabled,c.draft_version_id,c.active_version_id,
+       (c.auto_disabled_at IS NOT NULL AND active.config->>'autoRecover'='true') AS recoverable,
+       coalesce(CASE WHEN c.enabled OR (c.auto_disabled_at IS NOT NULL AND active.config->>'autoRecover'='true')
+         THEN active.name ELSE draft.name END,c.id::text) AS name
+     FROM gateway.channels c
+     LEFT JOIN gateway.channel_versions active ON active.id=c.active_version_id
+     LEFT JOIN gateway.channel_versions draft ON draft.id=c.draft_version_id
+     ${input.scope==='enabled'?"WHERE c.enabled OR (c.auto_disabled_at IS NOT NULL AND active.config->>'autoRecover'='true')":''} ORDER BY c.created_at DESC,c.id DESC`);
   const items:ChannelPatrolResult[] = [];
   for (const channel of channels) {
     const name = channel.name ?? channel.id;
-    const versionId = channel.enabled && channel.active_version_id ? channel.active_version_id : channel.draft_version_id;
+    const versionId = channel.enabled||channel.recoverable ? channel.active_version_id : channel.draft_version_id;
     if (!versionId) { items.push({id:channel.id,name,ok:false,status:'channel_binding_required',message:'该渠道没有可巡检的版本。',versionId:null}); continue; }
     let result:ChannelPatrolResult;
     try {
@@ -444,7 +486,7 @@ export async function patrolChannels(userId:string,input:z.infer<typeof channelP
       if (!registry.some(entry=>entry.ref===version.credential_ref && entry.fingerprint===version.credential_fingerprint)) {
         throw new Fault(409,'channel_credential_changed','原密钥引用已缺失、撤销或变更，请建立新版本。');
       }
-      let passed = 0;
+      let passed = 0,recovered=false;
       let failure:ChannelPatrolResult|null = null;
       for (const [index] of bindings.entries()) {
         try {
@@ -455,6 +497,7 @@ export async function patrolChannels(userId:string,input:z.infer<typeof channelP
             break;
           }
           passed++;
+          recovered ||= probe.recovered;
         } catch (error) {
           if (!(error instanceof Fault)) throw error;
           failure = {id:channel.id,name,ok:false,status:error.code,versionId,message:error.message};
@@ -462,7 +505,7 @@ export async function patrolChannels(userId:string,input:z.infer<typeof channelP
         }
       }
       result = failure ?? {id:channel.id,name,ok:true,status:'passed',versionId,
-        message:`巡检通过，${passed} / ${bindings.length} 项绑定全部通过。`};
+        message:`巡检通过，${passed} / ${bindings.length} 项绑定全部通过。${recovered?'渠道已恢复。':''}`};
     } catch (error) {
       if (!(error instanceof Fault)) throw error;
       result = {id:channel.id,name,ok:false,status:error.code,versionId,message:error.message};
@@ -519,11 +562,11 @@ export async function channelHealth(userId:string,tz:string,days:7|15|30):Promis
     return {date:row.date,probesPassed:row.passed,probesFailed:row.failed,requests:usage?.requests??0,settled:usage?.settled??0,
       released:usage?.released??0,review:usage?.review??0,chargedMicros:usage?.charged??'0',averageMs:usage?.averageMs??null};
   });
-  const {rows:channels} = await db.query<{id:string;name:string;enabled:boolean;version_id:string|null}>(
-    `SELECT c.id,coalesce(v.name,c.id::text) AS name,c.enabled,
-      coalesce(CASE WHEN c.enabled THEN c.active_version_id END,c.draft_version_id) AS version_id
+  const {rows:channels} = await db.query<{id:string;name:string;enabled:boolean;auto_disabled_at:Date|null;version_id:string|null}>(
+    `SELECT c.id,coalesce(v.name,c.id::text) AS name,c.enabled,c.auto_disabled_at,
+      coalesce(CASE WHEN c.enabled OR c.auto_disabled_at IS NOT NULL THEN c.active_version_id END,c.draft_version_id) AS version_id
      FROM gateway.channels c LEFT JOIN gateway.channel_versions v
-       ON v.id=coalesce(CASE WHEN c.enabled THEN c.active_version_id END,c.draft_version_id)
+       ON v.id=coalesce(CASE WHEN c.enabled OR c.auto_disabled_at IS NOT NULL THEN c.active_version_id END,c.draft_version_id)
      ORDER BY c.created_at DESC,c.id DESC`);
   const {rows:items} = await db.query<{channel_id:string;version_id:string|null;
     probes_total:number;probes_passed:number;probes_failed:number;probes_avg:number|null;
@@ -563,7 +606,7 @@ export async function channelHealth(userId:string,tz:string,days:7|15|30):Promis
       const row = byChannel.get(channel.id);
       const total = row?.probes_total??0;
       const round = (value:unknown) => value===null||value===undefined ? null : Math.round(Number(value));
-      return {id:channel.id,name:channel.name,enabled:channel.enabled,versionId:row?.version_id??channel.version_id,
+      return {id:channel.id,name:channel.name,enabled:channel.enabled,autoDisabledAt:channel.auto_disabled_at,versionId:row?.version_id??channel.version_id,
         probes:{total,passed:row?.probes_passed??0,failed:row?.probes_failed??0,
           successRate:total ? Math.round((Number(row!.probes_passed)/total)*1000)/10 : null,
           averageMs:round(row?.probes_avg),
@@ -592,7 +635,7 @@ export async function changeChannel(userId:string,channelId:string,action:'enabl
     await tx.query('SELECT pg_advisory_xact_lock($1)',[channelRoutingLock]);
     const channel = await getChannel(tx,channelId);
     if (action==='disable') {
-      await tx.query('UPDATE gateway.channels SET enabled=false WHERE id=$1',[channelId]);
+      await tx.query('UPDATE gateway.channels SET enabled=false,auto_disabled_at=NULL,routing_generation=routing_generation+1 WHERE id=$1',[channelId]);
       await audit(tx,userId,requestId,action,reason,{channelId,versionId:channel.active_version_id,before:channel.enabled,after:false});
       return {id:channelId,enabled:false,requestId};
     }
@@ -632,7 +675,7 @@ export async function changeChannel(userId:string,channelId:string,action:'enabl
         current_binding=true,upstream_model=excluded.upstream_model,response_model=excluded.response_model,
         streaming=excluded.streaming,token_field=excluded.token_field`,[input,channelId,version.id]);
     await tx.query('UPDATE gateway.channel_versions SET published_at=coalesce(published_at,clock_timestamp()) WHERE id=$1',[version.id]);
-    await tx.query('UPDATE gateway.channels SET enabled=true,active_version_id=$2 WHERE id=$1',[channelId,version.id]);
+    await tx.query('UPDATE gateway.channels SET enabled=true,active_version_id=$2,auto_disabled_at=NULL,routing_generation=routing_generation+1 WHERE id=$1',[channelId,version.id]);
     await audit(tx,userId,requestId,action,reason,{channelId,versionId:version.id,previousVersion:channel.active_version_id,bindings:routes.length});
     return {id:channelId,versionId:version.id,enabled:true,requestId};
   }).catch(async (error:unknown)=>{

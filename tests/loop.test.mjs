@@ -1762,6 +1762,7 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
     bindings:[{...routingBinding,streaming:true}],policy:{priority:10,weight:100,automaticFailover:false,autoPublishModels:[]}});
   assert.equal(routingStandby.status,201);
   const routingPrimary = await post('',{name:'Routing primary',credentialRef:'blue',bindings:[routingBinding],
+    timeoutSeconds:1,autoDisable:true,autoRecover:true,
     policy:{priority:20,weight:100,automaticFailover:true,standbyChannelId:routingStandby.data.id,
       failoverThreshold:3,failoverCooldownSeconds:10,autoPublishModels:[]}});
   assert.equal(routingPrimary.status,201);
@@ -1770,7 +1771,7 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   assert.equal((await post(rp+'/test',{versionId:routingPrimary.data.versionId,binding:0})).data.status,'passed');
   assert.equal((await post(rs+'/enable',{versionId:routingStandby.data.versionId,reason})).status,200);
   assert.equal((await post(rp+'/enable',{versionId:routingPrimary.data.versionId,reason})).status,200);
-  const routingCall = (content,stream=false)=>request('/v1/chat/completions',{method:'POST',token,session:false,
+  const routingCall = (content,stream=false,retry)=>request('/v1/chat/completions',{method:'POST',token,session:false,retry,
     body:{model:'routing-chat',stream,messages:[{role:'user',content}],max_completion_tokens:16}});
   const routingCatalog = (await request('/api/catalog',{sessionOverride:userCookie})).data.rates.filter(row=>row.model==='routing-chat');
   assert.equal(routingCatalog.length,1);
@@ -1848,6 +1849,50 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
     assert.equal(rows.length,1);
     assert.deepEqual([rows[0].outcome,rows[0].details.failures],['success',3]);
   });
+  const primaryState=async()=> (await listNow()).items.find(c=>c.id===routingPrimary.data.id);
+  const attempt=crypto.randomUUID();
+  const time=Date.now();
+  const timeout=await routingCall('qa-health-timeout',false,attempt);
+  assert.equal(timeout.status,503);
+  assert.ok(Date.now()-time<3800,'configured 1-second timeout should abort the upstream');
+  assert.equal(timeout.data.error.code,'billing_review');
+  const unknown=timeout.data.error.request_id;
+  assert.ok(unknown);
+  const billFor=async id=>(await request('/api/usage?request_id='+id,{sessionOverride:userCookie})).data.items[0];
+  const beforeRetry=await routingBalances();
+  assert.equal((await routingCall('qa-health-timeout',false,attempt)).data.error.code,'duplicate_request');
+  assert.deepEqual(await routingBalances(),beforeRetry);
+  assert.deepEqual([(await billFor(unknown)).status,(await billFor(unknown)).ledgerDeltaMicros],['review',null]);
+  assert.equal((await failoverRow()).consecutive_failures,1);
+  const rejected=await routingCall('qa-health-auth');
+  assert.equal(rejected.status,503);
+  assert.equal(rejected.data.error.code,'billing_review');
+  assert.equal((await primaryState()).enabled,false);
+  assert.ok((await primaryState()).autoDisabledAt);
+  const backup=await routingCall('qa switched after authentication failure');
+  assert.equal(backup.status,200);
+  assert.equal(backup.data.choices[0].message.content,'green');
+  const patrolRecovery=await post('/patrol',{scope:'enabled'});
+  assert.equal(patrolRecovery.status,200);
+  const recoveredItem=patrolRecovery.data.items.find(c=>c.id===routingPrimary.data.id);
+  assert.ok(recoveredItem?.ok);
+  assert.match(recoveredItem.message,/渠道已恢复/);
+  assert.equal((await primaryState()).enabled,true);
+  assert.equal((await primaryState()).autoDisabledAt,null);
+  const primaryAgain=await routingCall('qa recovered after authentication failure');
+  assert.equal(primaryAgain.status,200);
+  assert.equal(primaryAgain.data.choices[0].message.content,'blue');
+  await withDatabaseOwner(async()=>{
+    const settle=async()=> (await database.query(
+      "SELECT gateway.resolve_billing_request($1,'settle','qa-reader','fixture billing receipt',14,4,2) value",[unknown])).rows[0].value;
+    assert.equal((await settle()).status,'settled');
+    assert.equal((await settle()).replayed,true);
+    const {rows:[ledger]}=await database.query('SELECT count(*)::int count,sum(delta_micros)::text debit FROM gateway.wallet_entries WHERE request_id=$1',[unknown]);
+    assert.deepEqual(ledger,{count:1,debit:'-4'});
+    const {rows:events}=await database.query(`SELECT reason FROM gateway.admin_audit_events
+      WHERE action='channel.failover' AND details->>'channelId'=$1 AND reason IN ('runtime_auth_failed','probe_recovered')`,[routingPrimary.data.id]);
+    assert.deepEqual(new Set(events.map(e=>e.reason)),new Set(['runtime_auth_failed','probe_recovered']));
+  });
   const beforeLate=await routingBalances();
   const late=routingCall('managed-late-failure');
   for(let i=0;i<40 && (await routingBalances()).requests===beforeLate.requests;i++)await sleep(25);
@@ -1856,6 +1901,10 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   assert.equal(lateResult.status,503);
   assert.equal(lateResult.data.error.code,'billing_review');
   assert.equal((await failoverRow()).consecutive_failures,0);
+  const manualProbe=await post(rp+'/test',{versionId:routingPrimary.data.versionId,binding:0});
+  assert.equal(manualProbe.data.status,'passed');
+  assert.equal(manualProbe.data.recovered,false);
+  assert.equal((await primaryState()).enabled,false);
   const afterLate=await routingBalances();
   assert.equal(afterLate.balance_micros,beforeLate.balance_micros);
   assert.equal(afterLate.entries,beforeLate.entries);
@@ -1924,7 +1973,7 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
     {requests:0,charged:0n,probesPassed:0,probesFailed:0});
   const channelTraffic = sevenDays.items.reduce((total,item)=>total+item.traffic.requests,0);
   assert.equal(dayTotals.requests,channelTraffic);
-  assert.equal(dayTotals.charged,40n);
+  assert.equal(dayTotals.charged,52n);
   assert.equal(dayTotals.probesPassed,sevenDays.items.reduce((n,item)=>n+item.probes.passed,0));
   assert.equal(dayTotals.probesFailed,sevenDays.items.reduce((n,item)=>n+item.probes.failed,0));
   assert.equal((await patrol({scope:'enabled'},userCookie)).status,403);

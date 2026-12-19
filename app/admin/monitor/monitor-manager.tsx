@@ -13,7 +13,7 @@ const statusLabels: Record<string, string> = { ...probeLabels, passed_all: '通�
 
 type HealthDay = { date: string; probesPassed: number; probesFailed: number; requests: number; settled: number;
   released: number; review: number; chargedMicros: string; averageMs: number | null };
-type HealthItem = { id: string; name: string; enabled: boolean; versionId: string | null;
+type HealthItem = { id: string; name: string; enabled: boolean; autoDisabledAt: string|null; versionId: string | null;
   probes: { total: number; passed: number; failed: number; successRate: number | null; averageMs: number | null;
     lastStatus: string | null; lastAt: string | null; lastElapsedMs: number | null };
   traffic: { requests: number; settled: number; released: number; review: number; chargedMicros: string;
@@ -180,7 +180,7 @@ export function MonitorManager({ timeZone }: { timeZone: string }) {
             const ok = last === 'passed';
             return <tr key={item.id}>
               <th scope="row" data-label="渠道">{item.name}{data.items[index] && !item.versionId && <div className="muted">尚未发布版本</div>}</th>
-              <td data-label="状态"><span className={'tag ' + (item.enabled ? 'ok' : 'off')}>{item.enabled ? '已启用' : '已停用'}</span></td>
+              <td data-label="状态"><span className={'tag ' + (item.enabled ? 'ok' : 'off')}>{item.enabled ? '已启用' : item.autoDisabledAt?'自动禁用':'已停用'}</span></td>
               <td data-label="测试（通过 / 总数）">{item.probes.passed} / {item.probes.total}{item.probes.failed > 0 && <>（未通过 {item.probes.failed}）</>}</td>
               <td data-label="成功率">{item.probes.successRate === null ? '—' : item.probes.successRate.toFixed(1) + '%'}</td>
               <td data-label="探针平均耗时">{item.probes.averageMs === null ? '—' : item.probes.averageMs + ' ms'}</td>
@@ -213,10 +213,10 @@ export function MonitorManager({ timeZone }: { timeZone: string }) {
         <section className="panel">
           <p>将按顺序测试渠道当前版本的每个模型绑定，遇到首个未通过绑定即停止该渠道，并继续下一个渠道。</p>
           <label>巡检范围<select value={patrolScope} onChange={e => setPatrolScope(e.target.value === 'all' ? 'all' : 'enabled')}>
-            <option value="enabled">仅已启用渠道</option><option value="all">全部渠道（含草稿与停用）</option>
+            <option value="enabled">已启用及等待自动恢复的渠道</option><option value="all">全部渠道（含草稿与停用）</option>
           </select></label>
           {patrolScope === 'all' && <p className="tip">全部渠道包含草稿和已停用渠道，草稿或旧版本同样会向供应商发送真实测试请求。</p>}
-          <p className="tip">每项绑定发送一笔普通请求，声明支持流式时再发送一笔流式请求，每笔最多 8 个输出 Token，可能产生供应商费用。每个渠道最多测试其全部绑定。若启用中的渠道自动禁用开关生效并收到鉴权失败，该渠道会被自动停用。</p>
+          <p className="tip">每项绑定发送一笔普通请求，声明支持流式时再发送一笔流式请求，每笔最多 8 个输出 Token，可能产生供应商费用。每个渠道最多测试其全部绑定。鉴权失败会停用启用了自动禁用的渠道。启用自动恢复的渠道须在禁用后通过全部绑定测试。</p>
           <p>巡检需要最近一次管理员登录验证。结果会刷新页面上的健康度与最近测试状态。</p>
           <div className="actions">
             <button className="primary" disabled={patrolling} onClick={() => void runPatrol()}>确认巡检</button>

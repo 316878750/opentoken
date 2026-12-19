@@ -76,6 +76,7 @@ test('legacy and Stripe snapshots validate their explicit migration inventories'
   assert.throws(()=>backupTables([...pilot,'999']),/Unsupported migration/);
   const through17=[...prior,'015','016','017'];
   const through21=[...through17,'018','019','020','021'];
+  assert.deepEqual(backupTables([...through21,'022','023']),backupTables([...through21,'022']));
   assert.deepEqual(backupTables([...through21,'022']),[...backupTables(through21),'gateway.quota_versions'].sort());
   assert.deepEqual(backupTables([...through17,'018','019','020']),[...backupTables([...through17,'018','019']),'gateway.pricing_versions'].sort());
   assert.deepEqual(backupTables([...through17,'018','019','020','021']),

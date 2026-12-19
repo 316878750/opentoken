@@ -6,7 +6,7 @@ import type {Channel,ChannelData} from './channel-manager';
 
 const types = {'':'全部',compatible:'OpenAI 兼容',official:'官方 OpenAI'};
 const columns=['ID','名称','分组','类型','状态','响应时间','优先级','权重'] as const;
-const state=(c:Channel)=>c.enabled?'已启用':c.active?'已停用':'草稿';
+const state=(c:Channel)=>c.enabled?'已启用':c.autoDisabledAt?'自动禁用':c.active?'已停用':'草稿';
 const current=(c:Channel)=>c.active??c.draft;
 const defaults={text:'',model:'',group:'',status:'',type:'',tag:''};
 
@@ -51,7 +51,7 @@ export function ChannelList({data,refresh,open,edit,busy,bulk}:{
       <button aria-pressed={dense} onClick={()=>setDense(!dense)}>{dense?'自适应列表':'紧凑列表'}</button>
       <label><input type="checkbox" checked={sort} onChange={()=>{setSort(!sort);setPage(1);}}/>使用 ID 排序</label>
       <label className="push">状态筛选<select value={filters.status} onChange={e=>filter({status:e.target.value})}>
-        <option value="">全部</option>{['已启用','已停用','草稿'].map(s=><option key={s}>{s}</option>)}</select></label>
+        <option value="">全部</option>{['已启用','自动禁用','已停用','草稿'].map(s=><option key={s}>{s}</option>)}</select></label>
     </div>
     <div className="tool-row">
       {data.canWrite && <button className="primary" disabled={busy} onClick={()=>edit()}>添加渠道</button>}
@@ -104,6 +104,7 @@ export function ChannelList({data,refresh,open,edit,busy,bulk}:{
           <td data-label="操作" className="record-wide">{data.canWrite && <>
             <button onClick={()=>open(c.id,'test')}>测试</button>
             <button onClick={()=>open(c.id,c.enabled?'disable':'publish')}>{c.enabled?'禁用':'启用'}</button>
+            {c.autoDisabledAt&&<button onClick={()=>open(c.id,'disable')}>改为手动停用</button>}
             {c.enabled && draft && <button onClick={()=>open(c.id,'publish')}>切换版本</button>}
             <button onClick={()=>edit(c)}>编辑</button>
             <button onClick={()=>edit(c,true)}>复制</button>

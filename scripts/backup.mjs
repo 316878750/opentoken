@@ -65,6 +65,7 @@ export function backupTables(versions) {
   if (versions.length===20 && versions.at(-1)==='020') return [...backupTables(versions.slice(0,-1)),'gateway.pricing_versions'].sort();
   if (versions.length===21 && versions.at(-1)==='021') return [...backupTables(versions.slice(0,-1)),'gateway.channel_failover'].sort();
   if (versions.length===22 && versions.at(-1)==='022') return [...backupTables(versions.slice(0,-1)),'gateway.quota_versions'].sort();
+  if (versions.length===23 && versions.at(-1)==='023') return backupTables(versions.slice(0,-1));
   throw new Error('Unsupported migration version for backup or restore');
 }
 const formats = `SET TIME ZONE 'UTC'; SET DateStyle TO 'ISO, YMD';

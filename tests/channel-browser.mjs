@@ -46,6 +46,9 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
     await form.getByRole('button',{name:/高级设置/}).click();
     await checkLayout('advanced settings');
     await form.getByLabel('渠道标签').fill('ui');
+    await form.getByLabel('上游超时（秒）').fill('10');
+    await form.getByRole('switch',{name:'巡检通过后自动恢复'}).check();
+    await checkLayout('channel timeout and recovery');
     await form.getByRole('button',{name:/高级设置/}).click();
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'channel editor overflow');
     await form.getByRole('button',{name:'提交'}).click();
@@ -106,6 +109,8 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
     await page.locator('tbody tr').filter({hasText:name+' 副本'}).waitFor();
     await button('编辑',page.locator('tbody tr').filter({has:page.getByText(name,{exact:true})})).click();
     assert.equal(await drawer.getByLabel('名称',{exact:true}).inputValue(),name);
+    assert.equal(await drawer.getByLabel('上游超时（秒）').inputValue(),'10');
+    assert.equal(await drawer.getByRole('switch',{name:'巡检通过后自动恢复'}).isChecked(),true);
     await page.keyboard.press('Escape');
     await page.getByLabel('渠道关键词').fill('none-'+crypto.randomUUID());
     await page.getByText(/没有符合条件的渠道/).waitFor();

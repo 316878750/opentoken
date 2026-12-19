@@ -1,9 +1,11 @@
 // Loaded only by the integration runner. No test process sends external requests.
 import undici from 'undici';
+import {setTimeout as delay} from 'node:timers/promises';
 undici.fetch=(url,options)=>globalThis.fetch(url,options);
 const originalFetch = globalThis.fetch;
 const checkouts = new Map();
 let rotationTests=0;
+const channelHealthAttempts=new Set();
 const subscriptionReads = new Map();
 
 function stripeFixture(url,options) {
@@ -99,6 +101,11 @@ globalThis.fetch = async (input,options) => {
     if (auth==='Bearer test-provider-bad') return new Response('denied',{status:401});
     const messages = JSON.parse(options.body).messages;
     const prompt = messages?.[0]?.content;
+    if (auth.endsWith('blue') && prompt?.startsWith('qa-health-') && !channelHealthAttempts.has(prompt)) {
+      channelHealthAttempts.add(prompt);
+      if(prompt==='qa-health-timeout')await delay(4000,undefined,{signal:options.signal});
+      else return new Response('unauthorized',{status:401});
+    }
     if (prompt==='managed-late-failure') {
       await new Promise(resolve=>setTimeout(resolve,1800));
       return new Response('late failure',{status:503});

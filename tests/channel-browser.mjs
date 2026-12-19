@@ -65,6 +65,14 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
     await page.getByLabel('选择分组').selectOption('pilot');
     const row=page.locator('tbody tr').filter({hasText:name});
     await row.waitFor();await checkLayout('channel row');
+    await page.getByLabel('选择标签',{exact:true}).selectOption('ui');
+    await page.getByLabel('选择 '+name,{exact:true}).check();
+    await button('批量测试').click();
+    await button('确认执行',drawer).waitFor();
+    await checkLayout('bulk channel preview');
+    await button('取消',drawer).click();
+    await button('取消选择').click();
+    await page.getByLabel('选择标签',{exact:true}).selectOption('');
     await button('列设置').click();
     await page.getByLabel('响应时间',{exact:true}).uncheck();
     assert.equal(await row.locator('[data-label="响应时间"]').count(),0);
@@ -105,6 +113,7 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
     await button('列设置').click();
     await checkLayout('channel filters');
     // The isolated fixture leaves Primary on its first version, with its second version tested.
+    await page.getByLabel('渠道关键词').fill('Primary');
     const primary=page.locator('tbody tr').filter({has:page.getByText('Primary',{exact:true})});
     await button('禁用',primary).click();
     await button('确认禁用',drawer).waitFor();
@@ -161,6 +170,7 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
     await button('提交',drawer).click();
     await page.getByText('test-display-'+width,{exact:true}).waitFor();
     await page.getByPlaceholder('搜索供应商').fill('QA-'+width);
+    await modelRow.locator('button[title="复制端点地址"]').first().waitFor();
     await checkLayout('model list');
     await button('删除',modelRow).click();
     await button('确认删除',drawer).click();
@@ -239,6 +249,11 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
         await page.getByLabel('时间范围').selectOption('15');
         await page.getByText(/自动刷新倒计时/).waitFor();
         await checkLayout('channel monitor');
+        await button('全站巡检').click();
+        await button('确认巡检',drawer).waitFor();
+        await checkLayout('patrol preview');
+        await page.keyboard.press('Escape');
+        await drawer.waitFor({state:'detached'});
       }
       if(!path)await button('签发兑换码').click();
       if(!path || path==='users' || path.endsWith('-logs'))await drawer.waitFor();

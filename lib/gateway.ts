@@ -327,14 +327,25 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
   return {key,db,live,started,id,rate,hold};
 }
 
+// Recheck under the same lock used by channel activation. A late result must
+// settle its own bill without changing the health of a replacement route.
+async function stillServing(tx: import('pg').PoolClient, rate: Rate) {
+  await tx.query('SELECT pg_advisory_xact_lock_shared($1)',[channelRoutingLock]);
+  const result = await tx.query(`SELECT 1 FROM gateway.channel_runtime_routes
+    WHERE channel_id=$1 AND model_id=$2 AND group_id=$3 AND version_id=$4 AND effective`,
+  [rate.channel_id,rate.model_id,rate.group_id,rate.channel_version_id]);
+  return result.rowCount===1;
+}
+
 // Failover bookkeeping is best-effort: an unhealthy counter must never change
 // the billing outcome of the request that revealed the failure.
-async function noteChannelFailure(db: import('pg').Pool, key: Key, rate: Rate, error: UpstreamError) {
+async function noteChannelFailure(key: Key, rate: Rate, error: UpstreamError) {
   if (!rate.channel_id || !rate.channel_version_id || !rate.model_id || !rate.group_id) return;
   if (!shouldFailover({automaticFailover: rate.automatic_failover, standbyChannelId: rate.standby_channel_id})) return;
   if (!channelFailure(error.status, error.category)) return;
   try {
     await transaction(async tx => {
+      if (!await stillServing(tx,rate)) return;
       const { rows:[current] } = await tx.query<{consecutive_failures:number; cooldown_until:Date|string|null}>(
         `INSERT INTO gateway.channel_failover(channel_id,model_id,group_id,consecutive_failures,last_failure_at,updated_at)
           VALUES ($1,$2,$3,1,clock_timestamp(),clock_timestamp())
@@ -358,15 +369,17 @@ async function noteChannelFailure(db: import('pg').Pool, key: Key, rate: Rate, e
   }
 }
 
-async function noteChannelSuccess(db: import('pg').Pool, key: Key, rate: Rate) {
+async function noteChannelSuccess(key: Key, rate: Rate) {
   if (!rate.channel_id || !rate.channel_version_id || !rate.model_id || !rate.group_id) return;
   if (!failoverReset({consecutiveFailures: rate.consecutive_failures, cooldownUntil: rate.cooldown_until})) return;
   try {
     await transaction(async tx => {
+      if (!await stillServing(tx,rate)) return;
       const { rows:[current] } = await tx.query<{consecutive_failures:number; cooldown_until:Date|string|null}>(
         'SELECT consecutive_failures,cooldown_until FROM gateway.channel_failover WHERE channel_id=$1 AND model_id=$2 AND group_id=$3 FOR UPDATE',
         [rate.channel_id,rate.model_id,rate.group_id]);
-      if (!current || !failoverReset({consecutiveFailures:current.consecutive_failures,cooldownUntil:current.cooldown_until})) return;
+      if (!current || (current.cooldown_until && new Date(current.cooldown_until).getTime()>Date.now())) return;
+      if (!failoverReset({consecutiveFailures:current.consecutive_failures,cooldownUntil:current.cooldown_until})) return;
       await tx.query(`UPDATE gateway.channel_failover SET consecutive_failures=0,cooldown_until=NULL,last_success_at=clock_timestamp(),updated_at=clock_timestamp()
         WHERE channel_id=$1 AND model_id=$2 AND group_id=$3`,[rate.channel_id,rate.model_id,rate.group_id]);
       if (current.cooldown_until != null) {
@@ -415,7 +428,7 @@ async function finishCompletion(
     }
   } catch (error) {
     const providerId = error instanceof UpstreamError ? error.requestId : null;
-    if (error instanceof UpstreamError) await noteChannelFailure(db,key,rate,error);
+    if (error instanceof UpstreamError) await noteChannelFailure(key,rate,error);
     if (error instanceof UpstreamError && error.disposition==='release') {
       try { await release(providerId); }
       catch {
@@ -427,7 +440,7 @@ async function finishCompletion(
     await markReview(providerId,'upstream_uncertain');
     throw new Fault(503,'billing_review','费用待核对，请按请求编号查看记录。',id);
   }
-  await noteChannelSuccess(db,key,rate);
+  await noteChannelSuccess(key,rate);
   const {input,cached,output} = result.tokens;
   const standard = price(rate,input,cached,output,10_000);
   const charged = price(rate,input,cached,output,rate.multiplier);

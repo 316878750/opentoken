@@ -1812,6 +1812,10 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   await withDatabaseOwner(async()=>{
     const {rows:[usage]} = await database.query('SELECT channel_version_id FROM gateway.usage_requests WHERE id=$1',[switched.data.id]);
     assert.equal(usage.channel_version_id,routingStandby.data.versionId);
+    const bill=await database.query(`SELECT u.status, u.charged_micros > 0 AND u.reserved_micros >= u.charged_micros
+      AND e.delta_micros=-u.charged_micros AS correct FROM gateway.usage_requests u
+      JOIN gateway.wallet_entries e ON e.request_id=u.id WHERE u.id=$1`,[switched.data.id]);
+    assert.deepEqual(bill.rows,[{status:'settled',correct:true}]);
     const {rows:[event]} = await database.query(`SELECT actor_user_id,outcome,reason,details FROM gateway.admin_audit_events
       WHERE action='channel.failover' AND reason='failover_opened' AND details->>'channelId'=$1
       ORDER BY occurred_at DESC LIMIT 1`,[routingPrimary.data.id]);
@@ -1820,9 +1824,15 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   });
   // With the standby disabled, a primary in cooldown leaves no usable route.
   assert.equal((await post(rs+'/disable',{reason})).status,200);
+  const routingBalances=async()=>withDatabaseOwner(async()=>(await database.query(`SELECT balance_micros,held_micros,
+    (SELECT count(*) FROM gateway.usage_requests WHERE user_id=$1) AS requests,
+    (SELECT count(*) FROM gateway.wallet_entries WHERE user_id=$1) AS entries
+    FROM gateway.wallets WHERE user_id=$1`,[channelUser])).rows[0]);
+  const beforeDenial=await routingBalances();
   const coolingOnly = await routingCall('routing unavailable');
   assert.equal(coolingOnly.status,503);
   assert.equal(coolingOnly.data.error.code,'channel_unavailable');
+  assert.deepEqual(await routingBalances(),beforeDenial);
   assert.equal((await post(rs+'/enable',{versionId:routingStandby.data.versionId,reason})).status,200);
   // Once the cooldown expires, the primary route is preferred again; its success clears the state.
   await withDatabaseOwner(()=>database.query(`UPDATE gateway.channel_failover SET cooldown_until=clock_timestamp()-interval '1 second'
@@ -1838,7 +1848,18 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
     assert.equal(rows.length,1);
     assert.deepEqual([rows[0].outcome,rows[0].details.failures],['success',3]);
   });
+  const beforeLate=await routingBalances();
+  const late=routingCall('managed-late-failure');
+  for(let i=0;i<40 && (await routingBalances()).requests===beforeLate.requests;i++)await sleep(25);
   assert.equal((await post(rp+'/disable',{reason})).status,200);
+  const lateResult=await late;
+  assert.equal(lateResult.status,503);
+  assert.equal(lateResult.data.error.code,'billing_review');
+  assert.equal((await failoverRow()).consecutive_failures,0);
+  const afterLate=await routingBalances();
+  assert.equal(afterLate.balance_micros,beforeLate.balance_micros);
+  assert.equal(afterLate.entries,beforeLate.entries);
+  assert.ok(BigInt(afterLate.held_micros)>BigInt(beforeLate.held_micros));
   assert.equal((await post(rs+'/disable',{reason})).status,200);
   // Tag aggregation counts channels by their current (active, else draft) tag without changing routing.
   const beforeTags = (await listNow()).tags;

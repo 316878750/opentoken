@@ -99,6 +99,10 @@ globalThis.fetch = async (input,options) => {
     if (auth==='Bearer test-provider-bad') return new Response('denied',{status:401});
     const messages = JSON.parse(options.body).messages;
     const prompt = messages?.[0]?.content;
+    if (prompt==='managed-late-failure') {
+      await new Promise(resolve=>setTimeout(resolve,1800));
+      return new Response('late failure',{status:503});
+    }
     if (prompt==='managed-fail') return new Response('temporarily overloaded',{status:503,headers:{'x-request-id':'fixture-managed-fail'}});
     if (prompt==='managed-reject') return new Response('rejected',{status:400,headers:{'x-request-id':'fixture-managed-reject'}});
     if (model==='vendor/timeout') return new Response(new ReadableStream({start(controller) {

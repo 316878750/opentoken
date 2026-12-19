@@ -1,6 +1,15 @@
 # OpenToken 开发进度表
 
-**2026 年 12 月 18 日 · 隔离验证（未部署正式站）· 渠道管理补强 4/4：权重分流与自动切换运行时生效。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md)
+## Render 正式试点 · 渠道管理补强四项
+
+[发布提交 e3bebb0](https://github.com/316878750/opentoken/commit/e3bebb09d1ce97904460537513d2c8a754d20943) · [手机全选修正 66f92ce](https://github.com/316878750/opentoken/commit/66f92ce519b1065e1139540793e395656b3ce8a3) · [渠道管理](https://opentoken-pilot.onrender.com/admin/channels) · [渠道状态](https://opentoken-pilot.onrender.com/admin/monitor) · [模型广场](https://opentoken-pilot.onrender.com/)
+
+- 渠道标签聚合和批量操作、渠道状态和手动巡检、模型完整接入端点和复制、权重分流和自动故障切换，四项已上线。桌面和手机视口核对批量操作和巡检确认、7/15/30 天渠道健康度、模型与广场、密钥、仪表盘和使用记录。正式站只读验收未触发供应商探针或修改渠道。
+- 正式库执行迁移 021 前完成一次 38 张表的加密备份及归档校验。迁移前后费率、渠道版本和路由摘要一致，钱包余额、预占、用量、充值与退款账务差异均为零。8.3 继续暂停，正式支付开关关闭。
+- 上线时无已启用的数据库托管路由，既有环境路由继续服务。多渠道分流、故障冷却与备用切换在隔离环境实测。隔离测试核对了切换后每笔成功请求只扣一笔、无可用渠道时无预占无扣款，以及旧版本迟到结果不影响当前渠道。全量回归首次通过 106 项，渠道生命周期用例修正分页定位后单独通过。上线走查发现手机表头挡住全选，复选框移到工具栏后重新通过构建及桌面和手机生命周期用例。
+- 上游结果不确定的请求沿用待核对流程。自动切换作用于后续请求，自动上架仍仅保存配置。状态页按 15 秒刷新展示数据，主动探针由管理员手动确认。
+
+**2026 年 12 月 18 日 · 原隔离验收· 渠道管理补强 4/4：权重分流与自动切换运行时生效。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md)
 
 - 迁移 `021-channel-routing.sql`：`channel_routes` 主键改为 `(channel_id,model_id,group_id)` 并新增 `(model_id,group_id)` 索引；新增 `channel_failover(channel_id,model_id,group_id,consecutive_failures,cooldown_until,last_failure_at,last_success_at,updated_at)`（`opentoken_app` 仅 SELECT/INSERT/UPDATE）；`channel_runtime_routes` 视图追加优先级、权重、自动切换与冷却字段；审计白名单加入 `channel.failover`（`failover_opened`/`failover_cleared`）与 `threshold`/`cooldownSeconds`/`failures`；`admin_write_model` 兼容每个模型与分组多条生效路由。`scripts/database.mjs`、`scripts/backup.mjs`、`tests/backup.test.mjs` 与 `/api/health` 同步到 021。
 - 新增 `lib/channel-routing.ts` 纯函数：仅纳入已启用、当前绑定、无冷却且满足流式要求的渠道路由；被另一个已启用自动切换路由指定为候选的渠道保留，不参与常规分流，仅在其主路由不可用或冷却时成为候选；在最高可用优先级内按权重（`1–100`）选择一个渠道，渠道 ID 排序作为稳定平局规则。`UpstreamError` 记录上游 HTTP 状态，400/413/422 与 `unverified` 不计入自动切换，其余（含超时、网络错误、401/403/429/5xx）计入。
@@ -8,7 +17,7 @@
 - 管理接口与界面：移除 `channel_route_conflict` 拦截，启用/回退/批量启用允许同一模型与分组由多个已启用渠道共同服务；`listChannels` 返回 `policyExecution:'weighted_failover'`；模型目录 `bindings` 返回每个分组的 `channels` 与 `effectiveChannels`。渠道管理、渠道列表、渠道状态与模型管理文案更新为权重分流与自动切换运行时说明，启用确认页提示共享组合与候选关系。自动上线策略（`autoPublishModels`/`autoPublishGroup`/`discoveryIntervalMinutes`）仍仅保存配置，不自动上架。
 - 验收：隔离环境 `npx tsc --noEmit`、`npm run build` 通过；新增 `tests/channel-routing.test.mjs` 覆盖优先级档、按权重分布、候选保留/冷却切换/恢复、失败计数与阈值、4xx 与未确认不计入；`tests/openai-fixture.mjs` 增加 `managed-fail`（503）与 `managed-reject`（400）场景；`tests/loop.test.mjs` 新增权重分流、候选保留、3 次失败冷却切换、冷却期间 503、冷却到期恢复与审计事件断言，并更新旧单路由断言。`npm test` 全量 106/106 通过。Playwright 浏览器检查仍按 `OPENTOKEN_PLAYWRIGHT_MODULE` 条件执行，本次未在浏览器中实跑。
 
-**2026 年 12 月 18 日 · 隔离验证（未部署正式站）· 渠道管理补强 3/3：模型展示端点完整接入地址与复制。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md)
+**2026 年 12 月 18 日 · 原隔离验收· 渠道管理补强 3/3：模型展示端点完整接入地址与复制。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md)
 
 - 新增 `lib/display-endpoints.ts`：`isEndpointPath`/`endpointPath` 允许 `/v1/…` 相对路径（与原正则一致）或 `https://` 完整接入地址（最长 400 字符，拒绝空白、`..`、`//`、`http:`、查询参数、片段、账号信息与非常规序列化），`displayEndpointUrl` 对相对路径按站点 origin 补全。`lib/admin-directory.ts` 的 `display.endpoints[].path` 改用该 schema，接口不新增字段、不新增迁移。
 - 编辑器 `display-editor.tsx`：可视化行与端点 JSON 均做客户端校验并给出统一提示（`/v1/` 路径或 `https://` 完整接入地址），占位符与说明同步更新，「填入模板」保持 `/v1/chat/completions`，`端点 JSON` 标签与可视化/手动编辑切换保持不变。
@@ -16,7 +25,7 @@
 - 后台 `model-directory.tsx`：端点列按 `name · method path` 展示全部端点，完整地址原样，并提供复制按钮；`app/styles.css` 增加端点列表样式。
 - 验收：隔离环境 `npx tsc --noEmit`、`npm run build` 通过；`npm test` 全量通过（含新增：完整 `https://` 端点写入 200、公开 HTML 含站点补全 URL 与复制入口、非法路径 400、相对路径回写恢复）。Playwright 浏览器检查仍按 `OPENTOKEN_PLAYWRIGHT_MODULE` 条件执行，本次未在浏览器中实跑。
 
-**2026 年 12 月 18 日 · 隔离验证（未部署正式站）· 渠道管理补强 1/3：标签聚合与批量操作。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md)
+**2026 年 12 月 18 日 · 原隔离验收· 渠道管理补强 1/3：标签聚合与批量操作。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md)
 
 - 渠道列表新增按标签筛选与顶部标签聚合计数（按渠道当前生效版本，无则草稿版本统计）。标签筛选与原有类型、状态、模型、分组、文本搜索组合生效。
 - 新增 `POST /api/admin/channels/bulk`：仅系统管理员可用；批量测试/启用/停用单次最多 20 个渠道，启用与停用需要最近一次管理员登录并填写变更原因，原因同样过敏感文本检查。
@@ -24,7 +33,7 @@
 - 界面：列表勾选渠道与当前页全选，批量操作栏显示已选数量，确认抽屉展示动作与范围，结果以汇总文案与失败明细展示。复用既有审计动作与脱敏字段，未新增迁移。
 - 验收：隔离环境 `npm run build` 通过，`npm test` 101/101 通过（含新增批量与标签断言）。Playwright 浏览器检查仍按 `OPENTOKEN_PLAYWRIGHT_MODULE` 条件执行，本次未在浏览器中实跑。
 
-**2026 年 12 月 18 日 · 隔离验证（未部署正式站）· 渠道管理补强 2/3：渠道健康度与全站巡检。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md) · [渠道状态页](https://opentoken-pilot.onrender.com/admin/monitor)（待发布）
+**2026 年 12 月 18 日 · 原隔离验收· 渠道管理补强 2/3：渠道健康度与全站巡检。** 8.3 继续暂停。[功能矩阵](features.csv) · [管理员工作流](admin-workflows.md) · [渠道状态页](https://opentoken-pilot.onrender.com/admin/monitor)
 
 - 新增 `GET /api/admin/channels/health?days=7|15|30&tz=`：系统管理员与运营可读，返回 `{days,timeZone,asOf,fromDay,throughDay,canPatrol,series,items}`。按站点或传入 IANA 时区归日，用 `generate_series` 补齐 7/15/30 天；`series` 给出每日探针通过/失败、请求数、已结算/已释放/待核对、实际扣费、平均响应时间；`items` 按渠道汇总区间内全部版本的探针（总数、通过、失败、成功率、平均耗时、最近状态/时间/耗时）与带 `channel_version_id` 的流量。
 - 新增 `POST /api/admin/channels/patrol`：仅系统管理员且需最近一次管理员登录，`{scope:'enabled'|'all'}` 默认 `enabled`。逐渠道巡检当前版本（启用取生效版本，否则草稿）的全部绑定，复用单绑定探针流程与既有 `channel.probe_started/finished` 审计；某渠道首个绑定未通过即停止该渠道，单项失败不中断同批其他渠道，返回 `{scope,items:[{id,name,ok,status,message,versionId}],summary}`。复用既有表、视图与审计函数，未新增迁移。

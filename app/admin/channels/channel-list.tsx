@@ -74,6 +74,7 @@ export function ChannelList({data,refresh,open,edit,busy,bulk}:{
     {config && <div className="tool-row">{visible.map(col=><label key={col}>
       <input type="checkbox" checked={!hidden.includes(col)} disabled={col==='名称'} onChange={e=>setHidden(e.target.checked?hidden.filter(x=>x!==col):[...hidden,col])}/>{col}
     </label>)}<button onClick={()=>setHidden([])}>恢复默认</button></div>}
+    {data.canWrite && pageIds.length>0 && <div className="tool-row"><label><input type="checkbox" checked={allPicked} onChange={toggleAll}/>全选当前页</label></div>}
     {data.canWrite && picked.length>0 && <div className="tool-row" role="group" aria-label="批量操作">
       <span role="status">已选 {picked.length} 个渠道</span>
       <button disabled={busy} onClick={()=>bulk('test',picked)}>批量测试</button>
@@ -83,7 +84,7 @@ export function ChannelList({data,refresh,open,edit,busy,bulk}:{
     </div>}
     {!rows.length?<p className="list-empty">{data.items.length?'没有符合条件的渠道，请重置筛选。':'暂无后台渠道。添加渠道后可先测试，再决定是否启用。'}</p>:
     <div className="table-wrap"><table className={'phone-records '+(dense?'compact':'')} aria-label="渠道列表">
-      <thead><tr>{data.canWrite && <th><input type="checkbox" aria-label="全选当前页" checked={allPicked} onChange={toggleAll}/></th>}
+      <thead><tr>{data.canWrite && <th scope="col">选择</th>}
         {visible.filter(c=>!hidden.includes(c)).map(col=><th key={col}>{col}</th>)}<th>操作</th></tr></thead>
       <tbody>{rows.slice((at-1)*size,at*size).map(c=>{
         const version=current(c)!;

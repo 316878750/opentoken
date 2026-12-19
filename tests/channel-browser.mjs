@@ -66,7 +66,7 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
     const row=page.locator('tbody tr').filter({hasText:name});
     await row.waitFor();await checkLayout('channel row');
     await page.getByLabel('选择标签',{exact:true}).selectOption('ui');
-    await page.getByLabel('选择 '+name,{exact:true}).check();
+    await page.getByLabel('全选当前页',{exact:true}).check();
     await button('批量测试').click();
     await button('确认执行',drawer).waitFor();
     await checkLayout('bulk channel preview');

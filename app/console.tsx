@@ -97,6 +97,9 @@ function ErrorNote({error}:{error:string}) { return error ? <p className="error"
 function Placeholder({error}:{error:string}) { return <p className="panel muted">{error ? '暂时无法读取数据。' : '正在读取数据…'}</p>; }
 
 export function Login({selection,pricingModel}:{selection?:CatalogSelection;pricingModel?:string}) {
+  const registration=useData<{enabled:boolean}>('/api/registration');
+  const [signup,setSignup]=useState(false);
+  const [signupNotice,setSignupNotice]=useState('');
   const [challenge,setChallenge]=useState(false);
   const [recovery,setRecovery]=useState(false);
   const [notice,setNotice]=useState('');
@@ -126,8 +129,28 @@ export function Login({selection,pricingModel}:{selection?:CatalogSelection;pric
       setBusy(false);
     }
   }
+  async function register(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(busy)return;
+    const email=new FormData(event.currentTarget).get('email');
+    setBusy(true);setError('');setSignupNotice('');
+    try{
+      await api('/api/registration',{method:'POST',body:JSON.stringify({email})});
+      setSignupNotice('申请已受理。请查看收件箱，并通过验证链接设置密码。');
+    }catch(e){setError(e instanceof ApiError?e.message:'暂时无法处理注册申请。');}
+    finally{setBusy(false);}
+  }
+  if(signup)return <main className="login"><form className="panel" onSubmit={register}>
+    <div className="login-brand"><a className="brand" href="/">OpenToken</a><ThemeSwitch/></div>
+    <Heading title="注册 OpenToken" description="用邮箱验证身份并设置密码。"/>
+    <label>邮箱<input name="email" type="email" autoComplete="email" maxLength={254} required/></label>
+    {signupNotice&&<p role="status">{signupNotice}</p>}
+    <ErrorNote error={error}/>
+    <button className="primary" disabled={busy}>发送验证邮件</button>
+    <button type="button" disabled={busy} onClick={()=>{setSignup(false);setError('');setSignupNotice('');}}>返回登录</button>
+  </form></main>;
   return <main className="login"><form className="panel" action="/api/session/login" method="post" onSubmit={submit}>
-    <div className="login-brand"><a className="brand" href="/">OpenToken</a><ThemeSwitch/></div><Heading title="登录控制台" description="使用受邀账号登录，创建 API 密钥并查看每笔调用费用。" />
+    <div className="login-brand"><a className="brand" href="/">OpenToken</a><ThemeSwitch/></div><Heading title="登录控制台" description="登录后可创建 API 密钥并查看每笔调用费用。" />
     <label>邮箱<input type="email" name="email" autoComplete="username" readOnly={challenge} required /></label>
     <label hidden={challenge}>密码<input type="password" name="password" autoComplete="current-password" readOnly={challenge} required /></label>
     {challenge && <><label key={recovery?'recovery':'code'}>{recovery?'一次性恢复码':'验证器验证码'}
@@ -138,6 +161,7 @@ export function Login({selection,pricingModel}:{selection?:CatalogSelection;pric
       <button type="button" disabled={busy} onClick={()=>{setChallenge(false);setRecovery(false);setError('');}}>返回密码登录</button></>}
     {notice && <p role="status">{notice}</p>}
     <ErrorNote error={error} /><button className="primary" disabled={!ready || busy}>{busy ? '正在验证…' : recovery?'使用恢复码解除验证器':challenge?'验证登录':'登录'}</button>
+    {!challenge&&registration.data?.enabled&&<button type="button" disabled={busy} onClick={()=>{setSignup(true);setError('');}}>注册账号</button>}
   </form></main>;
 }
 

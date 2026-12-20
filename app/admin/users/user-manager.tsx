@@ -79,10 +79,12 @@ export function UserManager({timeZone}:{timeZone:string}) {
         setOperationId(id);
         const username=String(fields.get('username')??'').trim(),displayName=String(fields.get('displayName')??'').trim(),note=String(fields.get('note')??'').trim();
         if(!username&&(displayName||note)){setError('请先填写用户名。');setOperationId('');return;}
-        const result = await api<{link:string;profilePending?:boolean;rewardPending?:boolean}>(endpoint+'/invitations',{
+        const result = await api<{link:string;profilePending?:boolean;rewardPending?:boolean;mail?:'sent'|'failed'|'manual'}>(endpoint+'/invitations',{
           method:'POST',body:JSON.stringify({email:inviteEmail,operationId:id,referrerId,profile:username?{username,displayName,note}:undefined}),signal:AbortSignal.timeout(18000),
         });
-        setInviteLink(result.link);setNotice(result.rewardPending?'邀请链接已签发，推荐奖励未登记。':result.profilePending?'邀请链接已签发，资料未保存，请在用户列表编辑。':'邀请链接已签发。');
+        setInviteLink(result.link);
+        const mailNotice=result.mail==='sent'?' 邀请邮件已提交发送。':result.mail==='failed'?' 邮件未发出，可私下分享链接。':'';
+        setNotice((result.rewardPending?'邀请链接已签发，推荐奖励未登记。':result.profilePending?'邀请链接已签发，资料未保存，请在用户列表编辑。':'邀请链接已签发。')+mailNotice);
       }
     } catch (failure) {
       if (failure instanceof ApiError) {

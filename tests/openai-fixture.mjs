@@ -82,6 +82,20 @@ function stripeFixture(url,options) {
 globalThis.fetch = async (input,options) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.origin==='http://127.0.0.1' || url.origin.startsWith('http://127.0.0.1:')) return originalFetch(input,options);
+  if(url.origin==='https://api.resend.com'){
+    const {to,from,text,subject}=JSON.parse(options.body);
+    const expected={
+      'new-reg@example.test':['c','验证你的 OpenToken 注册邮箱'],
+      'notify-reg@example.test':['d','OpenToken 账号邀请'],
+      'failed-reg@example.test':['e','OpenToken 账号邀请']
+    }[to?.[0]];
+    if(url.pathname!=='/emails'||options.method!=='POST'||options.redirect!=='error'||to.length!==1||
+        !expected||from!=='no-reply@demo.example'||subject!==expected[1]||
+        new Headers(options.headers).get('authorization')!=='Bearer re_fixture_test_only'||
+        !text.includes('/invite#token_hash='+expected[0].repeat(56)))
+      throw new Error('Unexpected outbound mail fixture request');
+    return Response.json({id:'fixture-mail'},{status:to[0]==='failed-reg@example.test'?503:200});
+  }
   if (url.origin==='https://api.stripe.com') return stripeFixture(url,options);
   if(url.href==='https://managed-provider.example/v1/models'){
     if(!options.dispatcher || options.redirect!=='error' || new Headers(options.headers).get('authorization')!=='Bearer test-provider-blue')

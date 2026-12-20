@@ -1,3 +1,4 @@
+import {registrationSettings,sendRegistrationMail} from './registration';
 import {changeEntry,profileBody} from './admin-directory';
 import { randomUUID } from 'node:crypto';
 import * as z from 'zod';
@@ -44,6 +45,7 @@ const errors:Record<string,[number,string]> = {
   user_ineligible:[409,'只有已验证且可用的账号可以获得后台角色。'],
   last_admin:[409,'系统需要保留至少一位有效的系统管理员。'],
   invalid_request:[400,'请检查输入字段及其格式。'],
+  invite_domain:[403,'此邮箱域名不在当前邀请白名单中。'],
   invite_account_exists:[409,'该邮箱已有账号，请先在用户列表核对。'],
   invite_recipient_unavailable:[409,'暂时无法为该收件人签发邀请，请联系系统管理员核对。'],
   invite_already_issued:[409,'该邀请已经签发，链接只显示一次。'],
@@ -127,12 +129,16 @@ export async function inviteAdminUser(actor:string,input:z.infer<typeof userInvi
   }
   if (!canReveal) throw userFault('user_forbidden',requestId);
   if (!link) throw userFault(result==='failed' ? 'invite_failed' : 'invite_unknown',requestId);
+  let mail:'sent'|'failed'|'manual'='manual';
+  try{
+    if((await registrationSettings()).inviteEmail)mail=await sendRegistrationMail(email,link,'invite')?'sent':'failed';
+  }catch{mail='failed';}
   if(profile){
     // Preserve the one-time link even when profile validation races a separate edit.
     try{
       if(!invitedId||!z.uuid().safeParse(invitedId).success)throw new Error();
       await changeEntry(actor,{kind:'profile',name:invitedId,expected:null,body:profile},recent);
-    }catch{return {operationId,requestId,link,profilePending:true,rewardPending};}
+    }catch{return {operationId,requestId,link,profilePending:true,rewardPending,mail};}
   }
-  return {operationId,requestId,link,rewardPending};
+  return {operationId,requestId,link,rewardPending,mail};
 }

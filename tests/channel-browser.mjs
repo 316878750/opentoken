@@ -206,6 +206,14 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
       }
       if(path.endsWith('-logs'))await button('查看详情').first().click();
       if(path==='settings'){
+        await button('注册与系统设置').click();
+        await page.getByLabel('注册方式').selectOption('public');
+        await page.getByLabel('邮箱域名白名单').fill('example.test');
+        await page.getByRole('checkbox',{name:'自动发送管理员邀请邮件'}).check();
+        await button('预览注册设置').click();
+        await drawer.getByText('开启自助注册并验证邮箱',{exact:true}).waitFor();
+        await checkLayout('registration confirmation');
+        await drawer.getByRole('button',{name:'关闭面板'}).click();
         await button('运营与额度').click();
         await page.getByLabel('新用户初始额度（美元）',{exact:true}).fill('2');
         await button('预览运营设置').click();

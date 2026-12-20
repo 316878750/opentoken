@@ -2,6 +2,7 @@ import {directory,directoryChange,changeEntry} from './admin-directory';
 import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import * as z from 'zod';
+import { publicRegistrationEnabled,registrationInput,readRegistration,saveRegistration,requestRegistration,signupInput } from './registration';
 import { readOperations,changeOperations,operationsInput } from './operations';
 import { readAdminQuota,publishQuota,quotaInput } from './admin-quota';
 import { readPricing,writePricing,pricingInput } from './admin-pricing';
@@ -143,6 +144,12 @@ export async function handle(req: NextRequest) {
     if (method !== 'GET' && req.headers.get('origin') !== origin) {
       throw new Fault(403,'invalid_origin','请从当前控制台发起操作。');
     }
+    if (route === 'GET /api/registration')return json({enabled:await publicRegistrationEnabled()});
+    if (route === 'POST /api/registration'){
+      const {email}=parse(signupInput,await body(req));
+      await requestRegistration(email,origin);
+      return json({accepted:true},202);
+    }
     if (route === 'POST /api/session/login') {
       const input = parse(loginInput,await body(req));
       const requestId = randomUUID();
@@ -208,6 +215,11 @@ export async function handle(req: NextRequest) {
     const user = await sessionUser(token);
     if (!user) throw new Fault(401,'session_required','请先登录。');
     if(route==='GET /api/security')return json(await securityStatus(user));
+    if (route==='GET /api/admin/registration')return json(await readRegistration(user));
+    if (route==='POST /api/admin/registration'){
+      const saved=await saveRegistration(user,parse(registrationInput,await body(req)),hasRecentAdminAuth(req,token));
+      return json(saved,200,saved.requestId);
+    }
     if (route==='GET /api/admin/operations')return json(await readOperations(user));
     if (route==='POST /api/admin/operations'){
       const saved=await changeOperations(user,parse(operationsInput,await body(req)),hasRecentAdminAuth(req,token));

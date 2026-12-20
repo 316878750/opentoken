@@ -59,6 +59,10 @@ let server, serverExit, socket, database, auth, admin;
 const inviteCalls = new Map();
 const invitedAccounts = new Map();
 const fixtureInviteHash = 'a'.repeat(56);
+const registrationHashes=new Map([
+  ['new-reg@example.test','c'.repeat(56)],['notify-reg@example.test','d'.repeat(56)],
+  ['failed-reg@example.test','e'.repeat(56)]
+]);
 let deleteUserAuthChecks = 0;
 
 function fakeAuth() {
@@ -84,7 +88,7 @@ function fakeAuth() {
     if (request.method==='POST' && authRequest.pathname==='/auth/v1/admin/generate_link') {
       const {type,email} = await readJson();
       if (type!=='invite' || request.headers.apikey!=='sb_secret_fixture' || authRequest.searchParams.get('redirect_to')!==base+'/invite' ||
-          !['invite@example.test','unknown-invite@example.test','ops-invite@example.test'].includes(email)) {
+          !['invite@example.test','unknown-invite@example.test','ops-invite@example.test'].includes(email) && !registrationHashes.has(email)) {
         return json(400,{code:'unexpected_invitation',msg:'Unexpected invitation'});
       }
       inviteCalls.set(email,(inviteCalls.get(email) ?? 0)+1);
@@ -93,11 +97,12 @@ function fakeAuth() {
       const user = {...makeUser(crypto.randomUUID(),email),invited_at:new Date().toISOString()};
       invitedAccounts.set(email,{user});
       await withDatabaseOwner(()=>database.query('INSERT INTO auth.users(id,email) VALUES ($1,$2)',[user.id,email]));
-      return json(200,{...user,verification_type:'invite',hashed_token:email==='ops-invite@example.test'?'b'.repeat(56):fixtureInviteHash});
+      return json(200,{...user,verification_type:'invite',hashed_token:registrationHashes.get(email)??(email==='ops-invite@example.test'?'b'.repeat(56):fixtureInviteHash)});
     }
     if (request.method==='POST' && request.url==='/auth/v1/verify') {
       const body = await readJson();
-      const inviteEmail=body.token_hash==='b'.repeat(56)?'ops-invite@example.test':body.token_hash===fixtureInviteHash?'invite@example.test':null;
+      const registrationEmail=[...registrationHashes].find(([,hash])=>hash===body.token_hash)?.[0];
+      const inviteEmail=registrationEmail??(body.token_hash==='b'.repeat(56)?'ops-invite@example.test':body.token_hash===fixtureInviteHash?'invite@example.test':null);
       const account = invitedAccounts.get(inviteEmail);
       if (body.type!=='invite' || !account || account.verified) return json(401,{msg:'Invalid invite'});
       account.verified = true;
@@ -201,7 +206,8 @@ test.before(async () => {
       DATABASE_URL:appDatabaseUrl,
       KEY_IP_INGRESS_BASE_URL:browserIngress?'http://127.0.0.1:'+browserIngress.address().port+'/v1':'',
       SUPABASE_URL:'http://127.0.0.1:'+auth.address().port,SUPABASE_PUBLISHABLE_KEY:'fixture-key',
-      SUPABASE_SECRET_KEY:'sb_secret_fixture',KEY_IP_INGRESS_SECRET:'aa'.repeat(32),KEY_IP_POLICY_ENABLED:'1',
+      SUPABASE_SECRET_KEY:'sb_secret_fixture',
+      REGISTRATION_RESEND_KEY:'re_fixture_test_only',REGISTRATION_FROM_EMAIL:'no-reply@demo.example',KEY_IP_INGRESS_SECRET:'aa'.repeat(32),KEY_IP_POLICY_ENABLED:'1',
       STRIPE_TEST_SECRET_KEY:'sk_test_fixture',STRIPE_TEST_WEBHOOK_SECRET:'whsec_fixture',
       STRIPE_TEST_CREDIT_PRICE_ID:'price_fixture_credit',STRIPE_TEST_SUBSCRIPTION_PRICE_ID:'price_fixture_monthly',
       STRIPE_TEST_CREDIT_20_PRICE_ID:'price_fixture_credit_20',
@@ -3212,4 +3218,110 @@ test('initial and invitation credits are issued once and login retention preserv
   assert.equal(log[0].details.removed,0);
   assert.equal(log[0].details.retentionDays,30);
   assert.equal((await publish(first.version+1,first.settings)).status,200);
+});
+
+test('registration policy gates issuance while preserving existing login and invitations',async()=>{
+  await changeAdminRole(owner,'system_admin','initial_setup');
+  await changeAdminRole(staff,'operator');
+  const login=(email,password)=>request('/api/session/login',loginPayload(email,password));
+  const loginCookie=async email=>{
+    const result=await login(email);
+    assert.equal(result.status,200);
+    return result.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
+  };
+  const root=await loginCookie('owner@example.test');
+  const operator=await loginCookie('staff@example.test');
+  const path='/api/admin/registration';
+  const availability=()=>request('/api/registration',{session:false});
+  const signup=email=>request('/api/registration',{method:'POST',session:false,body:{email}});
+  const settings=(mode,domains,inviteEmail)=>({mode,domains,inviteEmail});
+  const publish=(expectedVersion,policy,sessionOverride=root)=>request(path,{
+    method:'POST',sessionOverride,body:{expectedVersion,settings:policy,reason:'Isolated registration policy'}
+  });
+  const invite=email=>request('/api/admin/users/invitations',{method:'POST',sessionOverride:operator,
+    body:{email,operationId:crypto.randomUUID()}});
+  const password='fixture-registration-password';
+  const activate=email=>request('/api/invite',{method:'POST',session:false,body:{token_hash:registrationHashes.get(email),password}});
+  const totalInvites=()=>[...inviteCalls.values()].reduce((sum,count)=>sum+count,0);
+  const executed=totalInvites();
+  assert.deepEqual((await availability()).data,{enabled:false});
+  assert.equal((await signup('new-reg@example.test')).data.error.code,'registration_closed');
+  const current=(await request(path,{sessionOverride:root})).data;
+  assert.equal(current.mailConfigured,true);
+  assert.equal((await request(path,{sessionOverride:operator})).data.canWrite,false);
+  assert.equal((await request(path,{session:false})).status,401);
+  const publicPolicy=settings('public',['EXAMPLE.test'],true);
+  assert.equal((await publish(current.version,publicPolicy,operator)).status,403);
+  const noRecent=root.split('; ').filter(value=>!value.startsWith('opentoken_admin_')).join('; ');
+  assert.notEqual(noRecent,root);
+  assert.equal((await publish(current.version,publicPolicy,noRecent)).status,403);
+  const opened=await publish(current.version,publicPolicy);
+  assert.equal(opened.status,200,JSON.stringify(opened.data));
+  assert.equal((await publish(current.version,publicPolicy)).status,409);
+  assert.deepEqual((await availability()).data,{enabled:true});
+  assert.equal((await signup('one@outside.test')).data.error.code,'registration_domain');
+  assert.equal((await signup('one@sub.example.test')).data.error.code,'registration_domain');
+  assert.equal((await invite('one@outside.test')).data.error.code,'invite_domain');
+  assert.equal(totalInvites(),executed);
+  assert.deepEqual((await signup('owner@example.test')).data,{accepted:true});
+  assert.equal(totalInvites(),executed);
+
+  if(process.env.OPENTOKEN_PLAYWRIGHT_MODULE){
+    const {chromium}=await import(process.env.OPENTOKEN_PLAYWRIGHT_MODULE);
+    const browser=await chromium.launch({channel:process.env.OPENTOKEN_CHROME_CHANNEL});
+    try{
+      for(const width of [1360,390]){
+        const page=await browser.newPage({viewport:{width,height:900}});
+        try{
+          await page.goto(base+'/login');
+          await page.getByRole('button',{name:'注册账号',exact:true}).click();
+          await page.getByRole('heading',{name:'注册 OpenToken'}).waitFor();
+          assert.ok(await page.locator('body').evaluate(body=>body.scrollWidth<=innerWidth));
+          await page.getByLabel('邮箱',{exact:true}).fill('one@outside.test');
+          await page.getByRole('button',{name:'发送验证邮件'}).click();
+          await page.getByText('此邮箱域名暂不开放注册。',{exact:true}).waitFor();
+          await page.getByRole('button',{name:'返回登录'}).click();
+          await page.getByRole('heading',{name:'登录控制台'}).waitFor();
+        }finally{await page.close();}
+      }
+    }finally{await browser.close();}
+  }
+
+  const self='new-reg@example.test';
+  const requested=await signup(' New-Reg@Example.Test ');
+  assert.equal(requested.status,202,JSON.stringify(requested.data));
+  assert.deepEqual(requested.data,{accepted:true});
+  assert.equal(inviteCalls.get(self),1);
+  assert.equal((await signup(self)).data.error.code,'registration_limit');
+  assert.equal((await login(self,password)).status,401);
+  assert.equal((await activate(self)).status,200);
+  assert.equal((await login(self,password)).status,200);
+  assert.equal((await activate(self)).status,401);
+
+  const fallback=await invite('failed-reg@example.test');
+  assert.equal(fallback.status,201);
+  assert.equal(fallback.data.mail,'failed');
+  assert.equal(fallback.data.link,base+'/invite#token_hash='+registrationHashes.get('failed-reg@example.test'));
+  assert.equal((await publish(opened.data.version,settings('invite',['example.test'],true))).status,200);
+  assert.deepEqual((await availability()).data,{enabled:false});
+  assert.equal((await signup('someone@example.test')).data.error.code,'registration_closed');
+  const inviteEmail='notify-reg@example.test';
+  const issued=await invite(inviteEmail);
+  assert.equal(issued.status,201,JSON.stringify(issued.data));
+  assert.equal(issued.data.mail,'sent');
+  assert.equal(issued.data.link,base+'/invite#token_hash='+registrationHashes.get(inviteEmail));
+  assert.equal(inviteCalls.get(inviteEmail),1);
+
+  const constrained=await publish(opened.data.version+1,settings('invite',['new-domain.test'],true));
+  assert.equal(constrained.status,200);
+  assert.equal((await login('pilot-a@example.test')).status,200);
+  assert.equal((await login(self,password)).status,200);
+  const renewedRoot=await loginCookie('owner@example.test');
+  assert.equal((await request(path,{sessionOverride:renewedRoot})).data.canWrite,true);
+  assert.equal((await activate(inviteEmail)).status,200);
+  assert.equal((await login(inviteEmail,password)).status,200);
+  const audit=await request('/api/admin/operation-logs?action=registration.publish',{sessionOverride:root});
+  assert.ok(audit.data.items.some(item=>item.details?.revision===constrained.data.version));
+  assert.doesNotMatch(JSON.stringify(audit.data),/token_hash|fixture-registration-password|re_fixture_test_only|new-reg@example/);
+  assert.equal((await publish(constrained.data.version,settings('invite',[],false),renewedRoot)).status,200);
 });

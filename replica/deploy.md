@@ -1,5 +1,13 @@
 # OpenToken 小范围试点部署
 
+## 14.4 正式试点发布
+
+[发布提交 c50f3d3](https://github.com/316878750/opentoken/commit/c50f3d3891a4b91615736aed4bfcf2498c58be13) · [正式登录](https://opentoken-pilot.onrender.com/login) · [系统设置](https://opentoken-pilot.onrender.com/admin/settings)
+
+- 发布候选生产构建通过。正式库迁移前验证 42 表加密备份，账务异常为 0。仅应用迁移 025，运行角色复核通过。上线后健康检查和注册状态接口均返回 200。
+- Chrome 桌面 1360 像素和手机 390 像素视口验证了注册方式、发信配置门槛、手工签发邀请、域名白名单、链接一经使用即失效以及既有用户和管理员登录。验收后停用两个专用普通账号，恢复默认仅邀请规则。
+- Resend 实际发信及开启自助注册待自有发信域名验证后验收。8.3 继续暂停。
+
 ## 12.1 广场价格筛选与模型对比正式试点发布
 
 2026 年 11 月 29 日，Render 正式试点从 `main` 发布 12.1。发布前复跑了价格边界、排序测试和隔离浏览器验收。上线后在 Chrome 的 1280 × 900 桌面和 390 × 844 手机触控视口分别完成以下检查。价格单位均为美元 / 百万 Token。[正式广场](https://opentoken-pilot.onrender.com/) · [发布提交](https://github.com/316878750/opentoken/commit/f4d54aab1e4336d31d012c8b7f638777a36e194a)

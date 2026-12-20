@@ -1,5 +1,13 @@
 # OpenToken 小范围试点部署
 
+## 14.9 正式试点发布
+
+[发布提交 0fc41d6](https://github.com/316878750/opentoken/commit/0fc41d6025d43a67dea55d9409537931ad0eaa04) · [后台监控](https://opentoken-pilot.onrender.com/admin/monitor)
+
+- 迁移前验证正式库 47 张表的加密备份，账务异常为 0。迁移 029 和运行角色复核通过，既有渠道和费率一致。
+- 正式健康检查和监控接口返回 200。Chrome 桌面 1360 像素及手机 390 像素视口通过，近 7 天的 3 笔请求与使用记录一致。手动扫描发现 0 条未解决告警，操作审计可按扫描请求 ID 查询。
+- 隔离环境验证告警可追溯到关联请求及流水，以及清理过期登录日志后保留账本和操作审计。正式验收未清理日志。14.6 暂缓，8.3 继续暂停。
+
 ## 14.8 正式试点发布
 
 [发布提交 4ce4f76](https://github.com/316878750/opentoken/commit/4ce4f764e48e71a9271528f7768291b670be7f7c) · [正式首页](https://opentoken-pilot.onrender.com/) · [后台系统设置](https://opentoken-pilot.onrender.com/admin/settings)

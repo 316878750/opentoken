@@ -255,7 +255,7 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
         await button('保存工具价格').click();await drawer.getByLabel('变更原因').waitFor();
         await checkLayout('price confirmation');await button('取消',drawer).click();
         await button('额度限制').click();await page.getByLabel(/运营单码上限/).waitFor();
-        await button('设置版本').click();await page.locator('summary').first().waitFor();
+        await button('设置版本').click();await page.locator('main summary').first().waitFor();
       }
       if(path==='model-discount'){
         await page.getByText('暂无模型折扣').waitFor();

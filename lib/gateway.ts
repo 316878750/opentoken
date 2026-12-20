@@ -6,6 +6,7 @@ import { ingressBaseUrl, ipPolicyAvailable } from './key-source';
 import { channelCredentialRefs,channelCredentials, channelRoutingLock, type ChannelCredential } from './channel-credentials';
 import { channelFailure, failoverOpened, failoverReset, selectRoute, shouldFailover } from './channel-routing';
 import { mockCompletion, mockModel, openAiCompletion, openAiStream, UpstreamError, type CompletionInput, type TextDelta } from './upstream';
+import type { ModelRuntime } from './model-runtime';
 import { resolveLiveUpstreams, type LiveUpstream } from './upstream-config.mjs';
 
 export class Fault extends Error {
@@ -253,13 +254,15 @@ function price(rate: Rate, input: number, cache: number, output: number, multipl
   return (weighted*BigInt(multiplier) + denominator-1n)/denominator;
 }
 
-async function prepareCompletion(header:string|null,body:CompletionInput,retry:string|null,source:string|null,streaming = false) {
+type CompletionRequest=Omit<CompletionInput,'max_completion_tokens'> & {max_completion_tokens?:number};
+
+async function prepareCompletion(header:string|null,body:CompletionRequest,retry:string|null,source:string|null,streaming = false) {
   const key = await findKey(header,source);
   const { db } = await store();
   const fingerprint = retry ? (await digest('request-body',JSON.stringify(body))).toString('hex') : null;
   const providers = resolveLiveUpstreams();
   const started = Date.now();
-  const { id, rate, hold, live } = await transaction(async tx => {
+  const { id, rate, hold, live, input, heartbeatSeconds } = await transaction(async tx => {
     await lockAccount(tx,key.user_id);
     if (body.model!==mockModel) await tx.query('SELECT pg_advisory_xact_lock_shared(961020032)');
     await tx.query('SELECT pg_advisory_xact_lock_shared($1)',[channelRoutingLock]);
@@ -269,10 +272,15 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
       WHERE id=$1 AND gateway.account_access(user_id) IS NOT NULL FOR UPDATE`,[key.id,source]);
     enforceKeyAccess(lockedKey);
     if (retry) {
-      const { rows:[existing] } = await tx.query<{id:string;status:string;fingerprint:string}>(`SELECT id,status,encode(request_fingerprint,'hex') AS fingerprint
+      const { rows:[existing] } = await tx.query<{id:string;status:string;fingerprint:string;output_limit_snapshot:number|null}>(`SELECT id,status,output_limit_snapshot,encode(request_fingerprint,'hex') AS fingerprint
         FROM gateway.usage_requests WHERE key_id=$1 AND idempotency_key=$2`,[key.id,retry]);
-      if (existing) throw new Fault(409,existing.fingerprint === fingerprint ? 'duplicate_request' : 'idempotency_conflict',
-        existing.fingerprint === fingerprint ? `请求已受理（${existing.status}），请查看使用记录。` : '该幂等键已用于其他请求。',existing.id);
+      if (existing) {
+        const previous=existing.output_limit_snapshot===null && body.max_completion_tokens===undefined
+          ? digest('request-body',JSON.stringify({...body,max_completion_tokens:128})).toString('hex') : fingerprint;
+        const same=existing.fingerprint===previous;
+        throw new Fault(409,same?'duplicate_request':'idempotency_conflict',
+          same?`请求已受理（${existing.status}），请查看使用记录。`:'该幂等键已用于其他请求。',existing.id);
+      }
     }
     const credentials = body.model===mockModel ? [] : await channelCredentials(tx);
     const { rows } = await tx.query<Rate>(rateQuery + ' AND g.id=$2 AND m.code=$3',[routeParameters(credentials,providers),key.group_id,body.model]);
@@ -291,10 +299,22 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
       throw new Fault(503,'channel_unavailable','当前模型的可用渠道均在自动切换冷却中，请稍后重试。');
     }
     const quote = chosen.row;
-    if (body.max_completion_tokens > quote.max_output_tokens) {
+    const {rows:[runtime]}=await tx.query<{version:number;settings:ModelRuntime}>(
+      'SELECT * FROM gateway.model_runtime($1)',[quote.model_id]);
+    const settings=runtime?.settings;
+    const output=body.max_completion_tokens??Math.min(settings?.defaultOutput??128,quote.max_output_tokens,128);
+    const input={...body,max_completion_tokens:output};
+    if (output > quote.max_output_tokens) {
       throw new Fault(400,'unsupported_model_or_limit','请选择可用模型，并将输出上限设为 1 至 128。');
     }
-    const live = quote.channel_version_id ? managedUpstream(quote,credentials) : providers.find(provider=>provider.alias===body.model);
+    const upstream=quote.channel_version_id ? managedUpstream(quote,credentials) : providers.find(provider=>provider.alias===body.model);
+    if(upstream?.mode==='official'&&settings?.adapter==='deepseek')
+      throw new Fault(503,'model_runtime_incompatible','该模型的思考模式与当前官方渠道不兼容。');
+    const live=upstream&&settings?{
+      ...upstream,parameters:{...upstream.parameters,...settings.parameters},
+      tokenField:upstream.mode==='official'||settings.tokenField==='inherit'?upstream.tokenField:settings.tokenField,
+      reasoningAdapter:settings.adapter,reasoning:settings.reasoning,
+    }:upstream;
     if (streaming && quote.model!==mockModel && !live?.streaming) {
       throw new Fault(400,'stream_not_supported','当前模型只支持非流式调用。');
     }
@@ -304,7 +324,7 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
     const {rows:[personal]}=await tx.query('SELECT percent FROM gateway.personal_discounts WHERE user_id=$1 AND model_id=$2',[key.user_id,quote.model_id]);
     quote.multiplier=effectiveMultiplier(terms.bps??quote.multiplier,personal?.percent);
     const assumedCached = BigInt(quote.cache_rate)>BigInt(quote.input_rate) ? quote.max_context_tokens : 0;
-    const reserve = price(quote,quote.max_context_tokens,assumedCached,body.max_completion_tokens,quote.multiplier);
+    const reserve = price(quote,quote.max_context_tokens,assumedCached,output,quote.multiplier);
     if (BigInt(wallet.available) < reserve) throw new Fault(402,'insufficient_balance','可用余额不足以预留本次费用。');
     if (lockedKey.spend_cap_micros && BigInt(lockedKey.spent_micros)+BigInt(lockedKey.held_micros)+reserve > BigInt(lockedKey.spend_cap_micros)) {
       throw new Fault(402,'key_budget_exceeded','本次预占超过密钥的累计额度。');
@@ -320,7 +340,7 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
       FROM gateway.sandbox_billing_limits($1)`,[key.user_id,key.id]);
     if (tier && !tier.key_allowed) throw new Fault(403,'plan_key_limit','此密钥已超过当前套餐的可用密钥范围。');
     if (tier?.full) throw new Fault(429,'account_rate_limit','已达到账号每分钟请求上限。');
-    const reservedTokens=quote.max_context_tokens+body.max_completion_tokens;
+    const reservedTokens=quote.max_context_tokens+output;
     const denied=await quotaDenial(tx,key.user_id,key.group_id,quote.model_id,reservedTokens);
     if(denied){
       const scope={global:'平台',account:'账号',group:'分组',model:'模型'}[denied.scope];
@@ -328,17 +348,17 @@ async function prepareCompletion(header:string|null,body:CompletionInput,retry:s
       throw new Fault(429,'quota_'+denied.scope+'_'+denied.metric,'已达到'+scope+metric+'上限。');
     }
     const { rows:[entry] } = await tx.query<{id:string}>(`INSERT INTO gateway.usage_requests
-      (user_id,key_id,group_id,model_id,rate_id,upstream_model_snapshot,idempotency_key,request_fingerprint,reserved_micros,status,updated_at,channel_version_id,effective_multiplier_bps,reserved_tokens,created_at)
-      SELECT $1,$2,$3,$4,$5,$6,$7,decode($8,'hex'),$9,'dispatched',clock_timestamp(),$10,$11,$12,clock_timestamp()
+      (user_id,key_id,group_id,model_id,rate_id,upstream_model_snapshot,idempotency_key,request_fingerprint,reserved_micros,status,updated_at,channel_version_id,effective_multiplier_bps,reserved_tokens,model_runtime_version,output_limit_snapshot,created_at)
+      SELECT $1,$2,$3,$4,$5,$6,$7,decode($8,'hex'),$9,'dispatched',clock_timestamp(),$10,$11,$12,$13,$14,clock_timestamp()
       FROM gateway.api_keys WHERE id=$2 AND (expires_at IS NULL OR expires_at>clock_timestamp()) RETURNING id`,
-      [key.user_id,key.id,key.group_id,quote.model_id,quote.rate_id,quote.upstream_model,retry,fingerprint,reserve.toString(),quote.channel_version_id,quote.multiplier,reservedTokens]);
+      [key.user_id,key.id,key.group_id,quote.model_id,quote.rate_id,quote.upstream_model,retry,fingerprint,reserve.toString(),quote.channel_version_id,quote.multiplier,reservedTokens,runtime?.version??null,output]);
     if (!entry) throw new Fault(401,'key_expired','API 密钥已到期。');
     await tx.query('UPDATE gateway.wallets SET held_micros=held_micros+$2,updated_at=now() WHERE user_id=$1',[key.user_id,reserve.toString()]);
     await tx.query('UPDATE gateway.api_keys SET held_micros=held_micros+$2,updated_at=now() WHERE id=$1',[key.id,reserve.toString()]);
-    return { id:entry.id, rate:quote, hold:reserve, live };
+    return { id:entry.id, rate:quote, hold:reserve, live,input,heartbeatSeconds:settings?.heartbeatSeconds };
   });
 
-  return {key,db,live,started,id,rate,hold};
+  return {key,db,live,started,id,rate,hold,input,heartbeatSeconds};
 }
 
 // Recheck under the same lock used by channel activation. A late result must
@@ -416,8 +436,7 @@ async function noteChannelSuccess(key: Key, rate: Rate) {
 }
 
 async function finishCompletion(
-  {key,db,live,started,id,rate,hold}: Awaited<ReturnType<typeof prepareCompletion>>,
-  body: CompletionInput,
+  {key,db,live,started,id,rate,hold,input:body}: Awaited<ReturnType<typeof prepareCompletion>>,
   onDelta?: (delta:TextDelta) => void,
 ) {
   async function markReview(providerId: string | null, reason: string) {
@@ -498,23 +517,33 @@ async function finishCompletion(
   };
 }
 
-export async function complete(header:string|null,body:CompletionInput,retry:string|null,source:string|null) {
-  return finishCompletion(await prepareCompletion(header,body,retry,source),body);
+export async function complete(header:string|null,body:CompletionRequest,retry:string|null,source:string|null) {
+  return finishCompletion(await prepareCompletion(header,body,retry,source));
 }
 
-export async function streamCompletion(header:string|null,body:CompletionInput,retry:string|null,source:string|null,includeUsage = false) {
+export async function streamCompletion(header:string|null,body:CompletionRequest,retry:string|null,source:string|null,includeUsage = false) {
   const prepared = await prepareCompletion(header,body,retry,source,true);
   const id = prepared.id;
   const metadata = {id,object:'chat.completion.chunk',created:Math.floor(prepared.started/1000),model:body.model};
   const encoder = new TextEncoder();
   let disconnected = false;
+  let heartbeat:ReturnType<typeof setInterval>|undefined;
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
+      let lastWrite=Date.now();
+      const interval=(prepared.heartbeatSeconds??0)*1000;
+      if(interval)heartbeat=setInterval(()=>{
+        if(!disconnected&&(controller.desiredSize??0)>0&&Date.now()-lastWrite>=interval){
+          controller.enqueue(encoder.encode(': keep-alive\n\n'));
+          lastWrite=Date.now();
+        }
+      },interval);
       function send(data: unknown) {
         if (disconnected) return;
         const payload = data==='[DONE]' ? data : JSON.stringify(data);
         controller.enqueue(encoder.encode('data: '+payload+'\n\n'));
+        lastWrite=Date.now();
       }
       function sendChoice(delta: TextDelta & {role?:'assistant'}, finishReason: string|null = null) {
         send({...metadata,choices:[{index:0,delta,finish_reason:finishReason}],...(includeUsage ? {usage:null} : {})});
@@ -523,7 +552,7 @@ export async function streamCompletion(header:string|null,body:CompletionInput,r
       after((async () => {
         try {
           sendChoice({role:'assistant'});
-          const result = await finishCompletion(prepared,body,delta => sendChoice(delta));
+          const result = await finishCompletion(prepared,delta => sendChoice(delta));
           sendChoice({},result.choices[0].finish_reason);
           if (includeUsage) send({...metadata,choices:[],usage:result.usage});
           send('[DONE]');
@@ -531,11 +560,12 @@ export async function streamCompletion(header:string|null,body:CompletionInput,r
           send({error:{code:error instanceof Fault ? error.code : 'billing_review',
             message:error instanceof Fault ? error.message : '费用待核对，请按请求编号查看记录。',request_id:id}});
         } finally {
+          clearInterval(heartbeat);
           if (!disconnected) controller.close();
         }
       })());
     },
-    cancel() { disconnected = true; },
+    cancel() { disconnected = true; clearInterval(heartbeat); },
   });
   return new Response(stream,{headers:{'Content-Type':'text/event-stream; charset=utf-8',
     'Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no','X-Request-Id':id}});

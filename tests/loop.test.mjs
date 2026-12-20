@@ -39,7 +39,8 @@ const identities = new Map([['pilot-a@example.test',primary],['pilot-b@example.t
   ['usage-report@example.test','30000000-0000-4000-8000-000000000018'],
   ['cost-sources@example.test','30000000-0000-4000-8000-000000000019'],
   ['call-metrics@example.test','30000000-0000-4000-8000-000000000123'],
-  ['key-access@example.test','30000000-0000-4000-8000-000000000020']]);
+  ['key-access@example.test','30000000-0000-4000-8000-000000000020'],
+  ['runtime@example.test','30000000-0000-4000-8000-000000000021']]);
 const trialCodes = {contest:'',funding:'',expired:'otc_'+'C'.repeat(32),voided:''};
 const upstreamEnv = {
   ENABLE_OPENAI:'1',UPSTREAM_MODE:'compatible',OPENAI_BASE_URL:'https://provider.example/v1',
@@ -1533,6 +1534,92 @@ test('pricing settings atomically fill gaps and separate environmental quotes fr
   assert.equal((await post([{...env,expectedRateId:(await rates('value-chat')).find(r=>!r.closedAt).id,
     inputUsd:'0.30',cachedUsd:'0.06',outputUsd:'0.90',multiplierBps:9000}])).status,200);
   assert.equal((await catalog()).inputMicros,'300000');
+});
+
+test('model runtime profiles preserve output limits, usage and idempotency across updates',async()=>{
+  await changeAdminRole(owner,'system_admin','initial_setup');
+  await changeAdminRole(staff,'operator');
+  const signed=async email=>{
+    const response=await request('/api/session/login',loginPayload(email));
+    assert.equal(response.status,200);
+    return response.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
+  };
+  const root=await signed('owner@example.test');
+  const operator=await signed('staff@example.test');
+  const account='runtime@example.test';
+  await withDatabaseOwner(()=>seed(admin,account,resolveLiveUpstreams(upstreamEnv)));
+  const user=await signed(account);
+  const path='/api/admin/model-runtime';
+  const current=await request(path,{sessionOverride:root});
+  assert.equal(current.status,200);
+  const model=current.data.items.find(item=>item.code==='compatible-chat');
+  const mock=current.data.items.find(item=>item.code==='mock-text');
+  assert.equal((await request(path,{sessionOverride:operator})).data.canWrite,false);
+  assert.equal((await request(path,{sessionOverride:user})).status,403);
+  const basic={defaultOutput:9,heartbeatSeconds:null,adapter:'inherit',tokenField:'max_completion_tokens',
+    reasoning:'inherit',parameters:{temperature:0.35}};
+  const publish=(settings,expectedVersion=model.version,sessionOverride=root,modelId=model.id)=>request(path,{
+    method:'POST',sessionOverride,body:{modelId,expectedVersion,settings,reason:'Isolated model profile'}
+  });
+  assert.equal((await publish(basic,model.version,operator)).status,403);
+  const olderRoot=root.split('; ').filter(c=>!c.startsWith('opentoken_admin_')).join('; ');
+  assert.equal((await publish(basic,model.version,olderRoot)).status,403);
+  assert.equal((await publish(basic,mock.version,root,mock.id)).data.error.code,'model_runtime_mock');
+  const one=await publish(basic);
+  assert.equal(one.status,200,JSON.stringify(one.data));
+  assert.equal((await publish(basic)).status,409);
+  const group=(await request('/api/catalog',{sessionOverride:user})).data.rates.find(row=>row.model===model.code).groupId;
+  const key=await request('/api/keys',{sessionOverride:user,method:'POST',body:{name:'model runtime profile',groupId:group,rpm:20}});
+  assert.equal(key.status,201);
+  const body=content=>({model:model.code,messages:[{role:'user',content}]});
+  const run=(content,retry=crypto.randomUUID(),extra={})=>request('/v1/chat/completions',{method:'POST',session:false,
+    token:key.data.secret,retry,body:{...body(content),...extra}});
+  const retry=crypto.randomUUID();
+  const plain=await run('runtime-plain',retry);
+  assert.equal(plain.status,200,JSON.stringify(plain.data));
+  const first=plain.headers.get('x-request-id');
+  const verifyBill=async(id,limit,revision)=>{
+    const use=(await request('/api/usage?request_id='+id,{sessionOverride:user})).data.items[0];
+    assert.equal(use.status,'settled');
+    assert.deepEqual([use.chargedMicros,use.ledgerDeltaMicros],['4','-4']);
+    assert.equal(BigInt(use.reservedMicros)-BigInt(use.releasedMicros),4n);
+    const {rows:[row]}=await database.query('SELECT output_limit_snapshot,model_runtime_version,reserved_tokens,output_tokens FROM gateway.usage_requests WHERE id=$1',[id]);
+    assert.deepEqual(row,{output_limit_snapshot:limit,model_runtime_version:revision,reserved_tokens:8192+limit,output_tokens:2});
+  };
+  await verifyBill(first,9,one.data.version);
+  const over=await run('runtime-over');
+  assert.equal(over.status,503);
+  assert.equal(over.data.error.code,'billing_review');
+  const pending=(await request('/api/usage?request_id='+over.data.error.request_id,{sessionOverride:user})).data.items[0];
+  assert.equal(pending.status,'review');
+  assert.equal(pending.ledgerDeltaMicros,null);
+  await withDatabaseOwner(()=>database.query(
+    "SELECT gateway.resolve_billing_request($1,'release','qa-model-runtime','fixture exceeds its output limit',null,null,null)",
+    [over.data.error.request_id]));
+
+  const thinking={...basic,defaultOutput:11,heartbeatSeconds:1,adapter:'deepseek',tokenField:'max_tokens',reasoning:'high'};
+  const two=await publish(thinking,one.data.version);
+  assert.equal(two.status,200);
+  const conflict=await run('runtime-plain',retry);
+  assert.equal(conflict.data.error.code,'duplicate_request');
+  assert.equal((await run('runtime-plain',retry,{max_tokens:9})).data.error.code,'idempotency_conflict');
+  const stream=await fetch(base+'/v1/chat/completions',{method:'POST',headers:{
+    'Content-Type':'application/json',Authorization:'Bearer '+key.data.secret,'Idempotency-Key':crypto.randomUUID()
+  },body:JSON.stringify({...body('runtime-thinking'),max_tokens:16,stream:true,stream_options:{include_usage:true}})});
+  assert.equal(stream.status,200);
+  const id=stream.headers.get('x-request-id');
+  const three=await publish({...basic,defaultOutput:7},two.data.version);
+  assert.equal(three.status,200);
+  const raw=await stream.text();
+  assert.match(raw,/: keep-alive\n\n/);
+  assert.match(raw,/"completion_tokens":2/);
+  assert.match(raw,/data: \[DONE\]/);
+  assert.doesNotMatch(raw,/fixture internal reasoning/);
+  await verifyBill(id,16,two.data.version);
+  const audit=(await request('/api/admin/operation-logs?action=model.runtime_publish',{sessionOverride:root})).data.items;
+  assert.ok(audit.some(item=>item.details.revision===three.data.version&&item.details.modelId===model.id));
+  const reset={defaultOutput:null,heartbeatSeconds:null,adapter:'inherit',tokenField:'inherit',reasoning:'inherit',parameters:{}};
+  assert.equal((await publish(reset,three.data.version)).status,200);
 });
 
 test('managed channel lifecycle preserves one route and the billing snapshot', async () => {

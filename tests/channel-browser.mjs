@@ -214,6 +214,13 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
         await drawer.getByText('开启自助注册并验证邮箱',{exact:true}).waitFor();
         await checkLayout('registration confirmation');
         await drawer.getByRole('button',{name:'关闭面板'}).click();
+        await button('模型相关设置').click();
+        await page.getByLabel('默认输出量（Token）').fill('8');
+        await page.getByLabel('流式保活间隔（秒）').fill('4');
+        await button('预览模型运行设置').click();
+        await drawer.getByLabel('变更原因').waitFor();
+        await checkLayout('model runtime confirmation');
+        await drawer.getByRole('button',{name:'关闭面板'}).click();
         await button('运营与额度').click();
         await page.getByLabel('新用户初始额度（美元）',{exact:true}).fill('2');
         await button('预览运营设置').click();

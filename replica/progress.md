@@ -1,5 +1,15 @@
 # OpenToken 开发进度表
 
+## 14.5 模型相关设置
+
+**已通过隔离验收，正式发布待确认。8.3 继续暂停。**
+
+- 系统设置 → 模型相关设置。系统管理员近期登录后可按模型预览和发布，运营只读。发布校验版本，审计记录模型和版本。
+- 可设置默认输出量、流式保活间隔和白名单请求参数。显式指定的输出量优先，默认值受模型输出上限和现行 128 Token 网关上限约束。模型参数覆盖同名渠道默认项。模拟模型支持默认输出和保活。
+- 兼容渠道可选输出字段和 OpenAI 或 DeepSeek 思考适配。明确启用思考时暂停发送采样参数，输出账务使用上游返回的总输出 Token。保活是 SSE 注释，保持上游请求超时和终止规则。[OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [DeepSeek 思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/) · [SSE 格式](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events)
+- [迁移 026](migrations/026-model-runtime.sql)新增模型设置版本、用量记录上的设置版本及有效输出上限，并更新备份清单。新配置仅用于之后受理的请求。按请求 ID 核对预占、实扣、释放和钱包流水，超出有效输出上限的返回保留待核对和预占。
+- 生产构建通过。独立 PostgreSQL、模拟上游及 Chrome 1360 和 390 像素视口全量回归 111/111 通过。验证模型设置发布权限、非流式默认值、流式显式上限与保活、在途版本快照、幂等重试和超限零扣款。
+
 ## 14.4 注册与系统基础设置
 
 **已上线 Render 正式试点，目前仅管理员邀请。自助注册和实发邮件待发信域名配置后验收。8.3 继续暂停。**

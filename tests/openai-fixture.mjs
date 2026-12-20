@@ -143,7 +143,15 @@ globalThis.fetch = async (input,options) => {
   }
   if (url.href!=='https://provider.example/v1/chat/completions') throw new Error('Unexpected external request in integration test');
   const request = JSON.parse(options.body);
-  await new Promise(resolve => setTimeout(resolve,1500));
+  const scenario=request.messages[0].content;
+  if(['runtime-plain','runtime-over'].includes(scenario) &&
+      (request.stream||request.max_completion_tokens!==9||'max_tokens' in request||request.temperature!==0.35||'thinking' in request))
+    throw new Error('Non-stream model settings not applied');
+  if(scenario==='runtime-thinking' &&
+      (!request.stream||request.max_tokens!==16||'max_completion_tokens' in request||'temperature' in request||
+       request.thinking?.type!=='enabled'||request.reasoning_effort!=='high'))
+    throw new Error('Streaming thinking profile not applied');
+  await new Promise(resolve => setTimeout(resolve,scenario==='runtime-thinking'?2400:1500));
   const headers = {'x-request-id':'fixture-provider-request','content-type':'application/json'};
   const reply = (status,body) => new Response(JSON.stringify(body),{status,headers});
   if (request.messages[0].content==='fixture rejection') return reply(429,{error:{}});
@@ -154,7 +162,7 @@ globalThis.fetch = async (input,options) => {
     const frame = (choices,usage=null) => 'data: '+JSON.stringify({id:'stream-completion',
       object:'chat.completion.chunk',model:'vendor/text-model',choices,usage})+'\r\n\r\n';
     const frames = [
-      frame([{index:0,delta:scenario==='unsupported output' ? {tool_calls:[{index:0}]} : {content:'流式'},finish_reason:null}]),
+      frame([{index:0,delta:scenario==='unsupported output' ? {tool_calls:[{index:0}]} : {content:'流式',...(scenario==='runtime-thinking'?{reasoning_content:'fixture internal reasoning'}:{})},finish_reason:null}]),
       frame([{index:0,delta:{content:'输出'},finish_reason:'stop'}]),
       ...(scenario==='missing usage' ? [] : [frame([],{prompt_tokens:scenario==='over budget' ? 8193 : 14,
         completion_tokens:2,prompt_cache_hit_tokens:4})]),
@@ -171,6 +179,6 @@ globalThis.fetch = async (input,options) => {
   return reply(200,{
     model:request.model,
     choices:[{index:0,message:{role:'assistant',content:'OK'},finish_reason:'stop'}],
-    usage:{prompt_tokens:14,completion_tokens:2,prompt_tokens_details:{cached_tokens:4}},
+    usage:{prompt_tokens:14,completion_tokens:scenario==='runtime-over'?10:2,prompt_tokens_details:{cached_tokens:4}},
   });
 };

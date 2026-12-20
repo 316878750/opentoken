@@ -68,11 +68,18 @@ async function fetchCompletion(input:CompletionInput,upstream:LiveUpstream,strea
   let response: Response;
   try {
     const request=fetcher??(upstream.registeredInConsole?registeredFetch:fetch);
+    const effort=upstream.reasoning;
+    const explicit=effort&&effort!=='inherit';
+    const thinking=explicit&&effort!=='none';
+    const deepseek=upstream.reasoningAdapter==='deepseek';
+    const parameters=thinking?{}:upstream.parameters;
+    const reasoning=deepseek&&explicit?{thinking:{type:thinking?'enabled':'disabled'},reasoning_effort:effort}:
+      explicit||upstream.mode==='official'?{reasoning_effort:explicit?effort:'none'}:{};
     response = await request(upstream.endpoint,{
       method:'POST',headers:{...upstream.headers,...(upstream.organization?{'OpenAI-Organization':upstream.organization}:{}),Authorization:'Bearer '+upstream.apiKey,'Content-Type':'application/json'},
-      body:JSON.stringify({...upstream.parameters,model:upstream.model,messages:input.messages,[upstream.tokenField]:input.max_completion_tokens,
+      body:JSON.stringify({...parameters,model:upstream.model,messages:input.messages,[upstream.tokenField]:input.max_completion_tokens,
         stream,...(stream ? {stream_options:{include_usage:true}} : {}),
-        ...(upstream.mode==='official' ? {reasoning_effort:'none',service_tier:'default',store:false} : {})}),
+        ...(upstream.mode==='official' ? {service_tier:'default',store:false} : {}),...reasoning}),
       redirect:'error',signal:AbortSignal.timeout((upstream.timeoutSeconds??25)*1000),
     });
   } catch (error) {

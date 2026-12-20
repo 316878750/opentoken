@@ -11,6 +11,7 @@ import { adminAccess, hasRecentAdminAuth, recordLoginEvent, setRecentAdminAuth }
 import { issueAdminRedeem, listAdminRedeem, voidAdminRedeem } from './admin-redeem';
 import { channelDraftInput, channelBulkInput, channelPatrolInput, channelProbeInput, channelDisableInput, channelPublishInput, bulkChannels, changeChannel,
   channelHealth, patrolChannels, credentialInput,discoveryInput,registerCredential,discoverModels,listChannels, probeChannel, saveChannel } from './admin-channels';
+import { publishModelRuntime,readModelRuntime,runtimeChange } from './admin-model-runtime';
 import { listAdminModels, modelAdminInput, writeAdminModel } from './admin-models';
 import { listAdminLogs, loginLogFilter, operationLogFilter } from './admin-logs';
 import { inviteAdminUser, listAdminUsers, userChangeInput, userInviteInput, userListInput, writeAdminUser } from './admin-users';
@@ -64,7 +65,7 @@ const callInput = z.strictObject({
 }).refine(request => request.stream || !request.stream_options)
   .refine(request => request.max_tokens===undefined || request.max_completion_tokens===undefined)
   .transform(({max_tokens,max_completion_tokens,...request})=>({
-    ...request,max_completion_tokens:max_completion_tokens ?? max_tokens ?? 128,
+    ...request,max_completion_tokens:max_completion_tokens ?? max_tokens,
   }));
 
 function json(data: unknown, status = 200, requestId?:string) {
@@ -262,6 +263,11 @@ export async function handle(req: NextRequest) {
     if (userAction) {
       const change = parse(userChangeInput,{action:userAction[2],payload:await body(req)});
       const saved = await writeAdminUser(user,parse(z.uuid(),userAction[1]),change,hasRecentAdminAuth(req,token));
+      return json(saved,200,saved.requestId);
+    }
+    if (route==='GET /api/admin/model-runtime')return json(await readModelRuntime(user));
+    if (route==='POST /api/admin/model-runtime'){
+      const saved=await publishModelRuntime(user,parse(runtimeChange,await body(req)),hasRecentAdminAuth(req,token));
       return json(saved,200,saved.requestId);
     }
     if (route === 'GET /api/admin/models') return json(await listAdminModels(user));

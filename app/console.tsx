@@ -15,7 +15,7 @@ type KeyRow = KeyPolicy & {id:string;name:string;prefix:string;status:string;gro
 type GuideKey = Pick<KeyRow,'id'|'name'|'prefix'|'groupId'|'groupName'> & {ipRestricted:boolean};
 type KeyOptions = {active:GuideKey[];groups:{id:string;name:string}[];ipPolicyAvailable:boolean;ingressBaseUrl:string|null};
 type RequestRow = {id:string;prefix:string;model:string;status:string;reservedMicros:string;releasedMicros:string|null;standardMicros:string|null;
-  chargedMicros:string|null;ledgerDeltaMicros:string|null;inputTokens:number|null;cachedTokens:number|null;outputTokens:number|null;createdAt:string;updatedAt:string;durationMs:number|null;upstreamRequestId:string|null};
+  chargedMicros:string|null;ledgerDeltaMicros:string|null;inputTokens:number|null;cachedTokens:number|null;outputTokens:number|null;createdAt:string;updatedAt:string;durationMs:number|null;upstreamRequestId:string|null;executionOutcome?:'success'|'error'|null};
 type Wallet = {operations?:{low:string;units:number|null};balanceMicros:string;heldMicros:string;refundHeldMicros?:string;availableMicros:string;asOf:string;activeKeys:number;
   requestsLastMinute:number;accountRpmLimit:number|null;accountTpmLimit:number|null;accountConcurrentLimit:number|null;occupiedKeySlots:number;keySlotLimit:number|null;
   requests:number;todayRequests:number;tokens:string;todayTokens:string;chargedMicros:string;standardMicros:string;
@@ -961,6 +961,7 @@ export function Usage({tz:siteZone}:{tz:string}) {
         {(row.status==='reserved' || row.status==='dispatched') && <p className="muted">请求处理中，结算后会显示实际扣费和释放金额。</p>}
         {row.status==='released' && <p>本次请求已结束，预占额度已全部释放。</p>}
         <p>网关响应时间 {row.durationMs==null?'未记录':row.durationMs+' ms'}</p>
+        {row.executionOutcome&&<p>网关结果 {row.executionOutcome==='success'?'成功':'失败'}</p>}
         <p className="muted">最近更新 {new Date(row.updatedAt).toLocaleString('zh-CN',{timeZone:tz})}</p>
       </details>) : <p>{filter.request_id ? '没有找到这笔请求。请核对当前账号和响应中的 OpenToken 请求 ID。' :
         <>没有符合条件的请求。可清空筛选，或按<a href="/keys#connection-guide">接入示例</a>发起首次调用。</>}</p>}

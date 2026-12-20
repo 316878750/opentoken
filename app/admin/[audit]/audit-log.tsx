@@ -16,7 +16,7 @@ const actions:Record<string,string> = {
   'channel.create':'新增渠道','channel.edit':'编辑渠道','channel.probe_started':'开始渠道测试',
   'channel.probe_finished':'渠道测试结果','channel.enable':'启用渠道','channel.disable':'停用渠道','channel.rollback':'回退渠道','channel.failover':'渠道自动调度',
   'model.display':'模型展示资料','model.discount':'个人模型折扣','user.profile':'用户资料','model.create':'新增模型','model.state':'变更模型状态','model.group_create':'新增分组','model.group_rename':'重命名分组',
-  'model.group_state':'变更分组状态','model.rate_publish':'发布费率','model.runtime_publish':'发布模型运行设置','console.publish':'发布仪表盘与导航设置','brand.publish':'发布站点个性化设置',
+  'model.group_state':'变更分组状态','model.rate_publish':'发布费率','model.runtime_publish':'发布模型运行设置','console.publish':'发布仪表盘与导航设置','brand.publish':'发布站点个性化设置','billing.alert_scan':'扫描账务告警',
   'redeem.issue':'签发兑换码','redeem.void':'作废兑换码','redeem.credit':'兑换码入账','user.state':'变更账号状态','user.role':'变更用户角色',
   'user.delete':'删除账号','user.invite_started':'开始签发邀请','user.invite_finished':'邀请签发结果',
   'user.invite_reconciled':'邀请核对','registration.publish':'发布注册与系统基础设置','operations.publish':'发布运营与额度','operations.purge':'清理登录日志','quota.publish':'发布速率限制与配额','pricing.publish':'分组与工具定价','settings.publish':'发布系统设置','settings.rollback':'回退系统设置','other':'其他操作',

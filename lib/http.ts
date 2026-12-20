@@ -15,6 +15,7 @@ import { publishSiteBrand,readSiteBrand,siteBrandChange } from './admin-site-bra
 import { consoleChange,publishConsoleSettings,readConsoleSettings } from './admin-console-settings';
 import { publishModelRuntime,readModelRuntime,runtimeChange } from './admin-model-runtime';
 import { listAdminModels, modelAdminInput, writeAdminModel } from './admin-models';
+import { alertFilter,billingAlerts,monitorOverview,scanMonitorBilling } from './admin-monitor';
 import { listAdminLogs, loginLogFilter, operationLogFilter } from './admin-logs';
 import { inviteAdminUser, listAdminUsers, userChangeInput, userInviteInput, userListInput, writeAdminUser } from './admin-users';
 import { ensureWallet } from './data';
@@ -288,6 +289,16 @@ export async function handle(req: NextRequest) {
       const input = parse(modelAdminInput,{action:modelAction[1],payload:await body(req)});
       const {id,requestId,status} = await writeAdminModel(user,input,hasRecentAdminAuth(req,token));
       return json({id,requestId},status,requestId);
+    }
+    if (route==='GET /api/admin/monitor'){
+      const days=parse(z.enum(['7','15','30']),req.nextUrl.searchParams.get('days')??'7');
+      return json(await monitorOverview(user,Number(days) as 7|15|30,await timeZone(req.nextUrl.searchParams)));
+    }
+    if (route==='GET /api/admin/monitor/billing-alerts')
+      return json(await billingAlerts(user,parse(alertFilter,Object.fromEntries(req.nextUrl.searchParams))));
+    if (route==='POST /api/admin/monitor/billing-alerts/scan'){
+      const result=await scanMonitorBilling(user,hasRecentAdminAuth(req,token));
+      return json(result,200,result.requestId);
     }
     if (route === 'GET /api/admin/channels') return json(await listChannels(user));
     if (route === 'GET /api/admin/channels/health') {

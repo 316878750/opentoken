@@ -442,8 +442,9 @@ async function finishCompletion(
   async function markReview(providerId: string | null, reason: string) {
     try {
       await db.query(`UPDATE gateway.usage_requests SET status='review',terminal_reason=$2,
+        execution_outcome=coalesce(execution_outcome,'error'),duration_ms=coalesce(duration_ms,$4),
         upstream_request_id=coalesce($3,upstream_request_id),updated_at=clock_timestamp()
-        WHERE id=$1 AND (status='dispatched' OR (status='review' AND terminal_reason='dispatch_interrupted'))`,[id,reason,providerId]);
+        WHERE id=$1 AND (status='dispatched' OR (status='review' AND terminal_reason='dispatch_interrupted'))`,[id,reason,providerId,Math.max(0,Date.now()-started)]);
     } catch { console.error('Unable to record pending reconciliation',id); }
   }
 
@@ -452,9 +453,9 @@ async function finishCompletion(
       await tx.query('SELECT 1 FROM gateway.wallets WHERE user_id=$1 FOR UPDATE',[key.user_id]);
       await tx.query('SELECT 1 FROM gateway.api_keys WHERE id=$1 FOR UPDATE',[key.id]);
       const { rowCount } = await tx.query(`UPDATE gateway.usage_requests SET status='released',terminal_reason='upstream_rejected',
-        upstream_request_id=$2,finalized_at=now(),updated_at=now()
+        execution_outcome=coalesce(execution_outcome,'error'),duration_ms=coalesce(duration_ms,$3),upstream_request_id=$2,finalized_at=now(),updated_at=now()
         WHERE id=$1 AND (status='dispatched' OR (status='review' AND terminal_reason='dispatch_interrupted'))
-          AND NOT EXISTS (SELECT 1 FROM gateway.wallet_entries WHERE request_id=$1)`,[id,providerId]);
+          AND NOT EXISTS (SELECT 1 FROM gateway.wallet_entries WHERE request_id=$1)`,[id,providerId,Math.max(0,Date.now()-started)]);
       if (!rowCount) throw new Error('Request was already resolved');
       await tx.query('UPDATE gateway.wallets SET held_micros=held_micros-$2,updated_at=now() WHERE user_id=$1',[key.user_id,hold.toString()]);
       await tx.query('UPDATE gateway.api_keys SET held_micros=held_micros-$2,updated_at=now() WHERE id=$1',[key.id,hold.toString()]);
@@ -495,9 +496,9 @@ async function finishCompletion(
       await tx.query('SELECT 1 FROM gateway.wallets WHERE user_id=$1 FOR UPDATE',[key.user_id]);
       await tx.query('SELECT 1 FROM gateway.api_keys WHERE id=$1 FOR UPDATE',[key.id]);
       const { rowCount } = await tx.query(`UPDATE gateway.usage_requests SET status='settled',input_tokens=$2,cached_input_tokens=$3,output_tokens=$4,
-        standard_micros=$5,charged_micros=$6,duration_ms=$7,upstream_request_id=$8,terminal_reason=NULL,finalized_at=now(),updated_at=now()
+        standard_micros=$5,charged_micros=$6,duration_ms=$7,execution_outcome=coalesce(execution_outcome,'success'),upstream_request_id=$8,terminal_reason=NULL,finalized_at=now(),updated_at=now()
         WHERE id=$1 AND (status='dispatched' OR (status='review' AND terminal_reason='dispatch_interrupted'))`,
-        [id,input,cached,output,standard.toString(),charged.toString(),Date.now()-started,result.requestId]);
+        [id,input,cached,output,standard.toString(),charged.toString(),Math.max(0,Date.now()-started),result.requestId]);
       if (!rowCount) throw new Error('Request cannot be settled from its current status');
       await tx.query("INSERT INTO gateway.wallet_entries (user_id,request_id,kind,delta_micros) VALUES ($1,$2,'usage',$3)",
         [key.user_id,id,(-charged).toString()]);

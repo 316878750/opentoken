@@ -67,6 +67,7 @@ export function backupTables(versions) {
   if (versions.length===22 && versions.at(-1)==='022') return [...backupTables(versions.slice(0,-1)),'gateway.quota_versions'].sort();
   if (versions.length===23 && versions.at(-1)==='023') return backupTables(versions.slice(0,-1));
   if (versions.length===24 && versions.at(-1)==='024') return [...backupTables(versions.slice(0,-1)),'gateway.operations_versions','gateway.invite_rewards'].sort();
+  if (versions.length===29 && versions.at(-1)==='029') return backupTables(versions.slice(0,-1));
   if (versions.length===28 && versions.at(-1)==='028') return [...backupTables(versions.slice(0,-1)),'gateway.site_brand_versions'].sort();
   if (versions.length===27 && versions.at(-1)==='027') return [...backupTables(versions.slice(0,-1)),'gateway.console_settings_versions'].sort();
   if (versions.length===26 && versions.at(-1)==='026') return [...backupTables(versions.slice(0,-1)),'gateway.model_runtime_versions'].sort();

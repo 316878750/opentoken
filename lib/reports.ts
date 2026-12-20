@@ -153,7 +153,8 @@ export async function usage(user: string, f: UsageFilter,tz:string) {
       WHEN u.status='released' THEN u.reserved_micros END)::text AS "releasedMicros",
     u.input_tokens AS "inputTokens",u.cached_input_tokens AS "cachedTokens",u.output_tokens AS "outputTokens",
     u.created_at AS "createdAt",u.updated_at AS "updatedAt",entry.delta_micros::text AS "ledgerDeltaMicros",
-    u.upstream_request_id AS "upstreamRequestId",u.duration_ms AS "durationMs"
+    u.upstream_request_id AS "upstreamRequestId",u.duration_ms AS "durationMs",
+    gateway.request_outcome(u.execution_outcome,u.status,u.terminal_reason,u.duration_ms) AS "executionOutcome"
   FROM page u JOIN gateway.api_keys k ON k.id=u.key_id
   LEFT JOIN gateway.wallet_entries entry ON entry.request_id=u.id AND entry.user_id=u.user_id
   ORDER BY u.created_at DESC,u.id DESC`,[...args,f.cursor]);

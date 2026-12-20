@@ -30,6 +30,10 @@ async function checkDatabase() {
     has_column_privilege(to_regclass('gateway.models'),'admin_managed','SELECT') AND
     has_column_privilege(to_regclass('gateway.channel_probes'),'cache_usage_verified','UPDATE') AND
     has_function_privilege(to_regprocedure('gateway.group_terms(uuid)'),'EXECUTE') AND
+    has_function_privilege(to_regprocedure('gateway.request_outcome(text,text,text,integer)'),'EXECUTE') AND
+    has_function_privilege(to_regprocedure('gateway.monitor_billing_alerts(uuid,boolean,uuid)'),'EXECUTE') AND
+    has_function_privilege(to_regprocedure('gateway.monitor_billing_scan(uuid,uuid,boolean)'),'EXECUTE') AND
+    has_column_privilege(to_regclass('gateway.usage_requests'),'execution_outcome','UPDATE') AND
     has_function_privilege(to_regprocedure('gateway.site_brand_display()'),'EXECUTE') AND
     has_function_privilege(to_regprocedure('gateway.site_brand_policy(text)'),'EXECUTE') AND
     has_function_privilege(to_regprocedure('gateway.site_brand_logo()'),'EXECUTE') AND

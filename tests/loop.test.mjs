@@ -40,7 +40,8 @@ const identities = new Map([['pilot-a@example.test',primary],['pilot-b@example.t
   ['cost-sources@example.test','30000000-0000-4000-8000-000000000019'],
   ['call-metrics@example.test','30000000-0000-4000-8000-000000000123'],
   ['key-access@example.test','30000000-0000-4000-8000-000000000020'],
-  ['runtime@example.test','30000000-0000-4000-8000-000000000021']]);
+  ['runtime@example.test','30000000-0000-4000-8000-000000000021'],
+  ['monitoring@example.test','30000000-0000-4000-8000-000000000022']]);
 const trialCodes = {contest:'',funding:'',expired:'otc_'+'C'.repeat(32),voided:''};
 const upstreamEnv = {
   ENABLE_OPENAI:'1',UPSTREAM_MODE:'compatible',OPENAI_BASE_URL:'https://provider.example/v1',
@@ -1620,6 +1621,138 @@ test('model runtime profiles preserve output limits, usage and idempotency acros
   assert.ok(audit.some(item=>item.details.revision===three.data.version&&item.details.modelId===model.id));
   const reset={defaultOutput:null,heartbeatSeconds:null,adapter:'inherit',tokenField:'inherit',reasoning:'inherit',parameters:{}};
   assert.equal((await publish(reset,three.data.version)).status,200);
+});
+
+
+test('monitor reconciles request metrics and traces alerts without changing accounting or audit history',async()=>{
+  await changeAdminRole(owner,'system_admin','initial_setup');
+  await changeAdminRole(staff,'operator');
+  const email='monitoring@example.test';
+  await withDatabaseOwner(()=>seed(admin,email,[]));
+  const signIn=async name=>{
+    const response=await request('/api/session/login',loginPayload(name));
+    assert.equal(response.status,200);
+    return response.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
+  };
+  const [root,operator,user]=await Promise.all(['owner@example.test','staff@example.test',email].map(signIn));
+  const overview='/api/admin/monitor?days=7&tz=UTC',alerts='/api/admin/monitor/billing-alerts';
+  const read=(url,sessionOverride=root)=>request(url,{sessionOverride});
+  const scan=(sessionOverride=root)=>request(alerts+'/scan',{method:'POST',sessionOverride});
+  assert.equal((await read(overview,user)).status,403);
+  assert.equal((await read(overview,operator)).data.canSeeAlerts,false);
+  assert.equal((await read(alerts,operator)).status,403);
+  assert.equal((await scan(operator)).status,403);
+  const expired=root.split('; ').filter(c=>!c.startsWith('opentoken_admin_')).join('; ');
+  assert.equal((await scan(expired)).status,403);
+
+  const catalog=(await read('/api/catalog',user)).data.rates;
+  const group=catalog.find(row=>row.model==='compatible-chat').groupId;
+  const key=await request('/api/keys',{method:'POST',sessionOverride:user,body:{name:'monitor fixture',groupId:group,rpm:20}});
+  assert.equal(key.status,201);
+  const call=(model,content)=>request('/v1/chat/completions',{method:'POST',session:false,token:key.data.secret,
+    body:{model,messages:[{role:'user',content}],max_completion_tokens:16}});
+  const ok=await call('mock-text','monitor success');
+  const failed=await call('compatible-chat','fixture rejection');
+  assert.equal(ok.status,200);
+  assert.equal(failed.status,503);
+  const goodId=ok.headers.get('x-request-id'),issueId=failed.data.error.request_id;
+  const [good,bad]=await Promise.all([goodId,issueId].map(async id=>(await read('/api/usage?request_id='+id,user)).data.items[0]));
+  assert.deepEqual([good.executionOutcome,good.status,bad.executionOutcome,bad.status],['success','settled','error','review']);
+  assert.ok(good.durationMs>0&&bad.durationMs>0);
+  assert.equal(bad.ledgerDeltaMicros,null);
+  await withDatabaseOwner(()=>database.query("UPDATE gateway.usage_requests SET updated_at=now()-interval '16 min' WHERE id=$1",[issueId]));
+  const report=(await read(overview)).data;
+  const {rows}=await database.query(`SELECT status,execution_outcome,terminal_reason,duration_ms,charged_micros::text
+    FROM gateway.usage_requests WHERE created_at>=$1::date::timestamp AT TIME ZONE 'UTC' AND created_at<$2`,
+    [report.fromDay,report.asOf]);
+  const successes=rows.filter(r=>r.execution_outcome==='success'||(!r.execution_outcome&&r.status==='settled'&&r.duration_ms!=null));
+  const reasons=['upstream_rejected','upstream_uncertain','release_uncertain','usage_outside_quote','settlement_uncertain'];
+  const errors=rows.filter(r=>r.execution_outcome==='error'||(!r.execution_outcome&&r.status!=='settled'&&reasons.includes(r.terminal_reason)));
+  const measured=[...successes,...errors].map(r=>r.duration_ms).filter(ms=>ms!==null).sort((a,b)=>a-b);
+  assert.deepEqual(report.totals,{requests:rows.length,successes:successes.length,errors:errors.length,
+    unknown:rows.length-successes.length-errors.length,settled:rows.filter(r=>r.status==='settled').length,
+    released:rows.filter(r=>r.status==='released').length,review:rows.filter(r=>r.status==='review').length,
+    chargedMicros:rows.filter(r=>r.status==='settled').reduce((sum,r)=>sum+BigInt(r.charged_micros),0n).toString(),
+    timed:measured.length,averageMs:Math.round(measured.reduce((sum,n)=>sum+n,0)/measured.length),
+    p95Ms:measured[Math.ceil(measured.length*.95)-1]});
+  for(const field of ['requests','successes','errors','review','timed'])assert.equal(report.series.reduce((sum,r)=>sum+r[field],0),report.totals[field]);
+
+  const keyWallet=()=>withDatabaseOwner(async()=>(await database.query(`SELECT
+    (SELECT to_jsonb(w) FROM gateway.wallets w WHERE user_id=u.user_id) wallet,
+    (SELECT to_jsonb(k) FROM gateway.api_keys k WHERE id=u.key_id) key,
+    (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM gateway.wallet_entries e WHERE user_id=u.user_id) entries,
+    to_jsonb(u) request,
+    (SELECT jsonb_agg(request_id ORDER BY request_id) FROM gateway.admin_audit_events WHERE action NOT IN ('billing.alert_scan','operations.purge')) audit
+    FROM gateway.usage_requests u WHERE u.id=$1`,[issueId])).rows[0]);
+  const originalOperations=(await read('/api/admin/operations')).data;
+  const retention=await request('/api/admin/operations',{sessionOverride:root,method:'POST',body:{
+    action:'publish',expectedVersion:originalOperations.version,settings:{...originalOperations.settings,retentionDays:30},
+    reason:'Monitor fixture login retention'
+  }});
+  assert.equal(retention.status,200,JSON.stringify(retention.data));
+  const state=await keyWallet();
+  const scanned=await scan();
+  assert.equal(scanned.status,200,JSON.stringify(scanned.data));
+  assert.deepEqual(await keyWallet(),state);
+  const tracking=()=>read(alerts+'?entity='+issueId);
+  const flagged=(await tracking()).data;
+  assert.equal(flagged.items.length,1);
+  assert.deepEqual([flagged.items[0].kind,flagged.items[0].request.id,flagged.items[0].request.ledgerDeltaMicros],['review_stale',issueId,null]);
+  const trace=(await read('/api/admin/operation-logs?requestId='+scanned.data.requestId)).data.items[0];
+  assert.equal(trace.action,'billing.alert_scan');
+  assert.equal(trace.details.openAlerts,scanned.data.openAlerts);
+
+  const old=crypto.randomUUID();
+  await withDatabaseOwner(()=>database.query(`INSERT INTO gateway.login_events(request_id,identifier_digest,outcome,occurred_at)
+    VALUES($1,decode(repeat('ab',32),'hex'),'failure',now()-interval '4000 days')`,[old]));
+  const operations=(await read('/api/admin/operations')).data;
+  const purge=await request('/api/admin/operations',{sessionOverride:root,method:'POST',
+    body:{expectedVersion:operations.version,action:'purge',reason:'Monitor log retention isolation'}});
+  assert.equal(purge.status,200,JSON.stringify(purge.data));
+  assert.ok(purge.data.removed>=1);
+  assert.deepEqual(await keyWallet(),state);
+  assert.deepEqual((await tracking()).data,flagged);
+  await withDatabaseOwner(()=>database.query("SELECT gateway.resolve_billing_request($1,'release','monitor-fixture','verified fixture',null,null,null)",[issueId]));
+  const corrected=(await read('/api/usage?request_id='+issueId,user)).data.items[0];
+  assert.equal(corrected.status,'released');
+  assert.equal(corrected.executionOutcome,'error');
+  assert.equal(corrected.durationMs,bad.durationMs);
+  assert.equal((await scan()).status,200);
+  assert.equal((await tracking()).data.items.length,0);
+  const completed=(await read(alerts+'?state=resolved&entity='+issueId)).data.items[0];
+  assert.ok(completed.resolvedAt);
+  assert.equal(completed.request.resolution,'release');
+
+  if(process.env.OPENTOKEN_PLAYWRIGHT_MODULE){
+    const {chromium}=await import(process.env.OPENTOKEN_PLAYWRIGHT_MODULE);
+    const browser=await chromium.launch({channel:process.env.OPENTOKEN_CHROME_CHANNEL});
+    try{
+      for(const width of [1360,390]){
+        const ctx=await browser.newContext({viewport:{width,height:844},isMobile:width===390,hasTouch:width===390});
+        try{
+          assert.equal((await ctx.request.post(base+'/api/session/login',{headers:{origin:base},data:loginPayload('owner@example.test').body})).status(),200);
+          const page=await ctx.newPage();
+          await page.goto(base+'/admin/monitor');
+          await page.getByRole('heading',{name:'全站请求性能',exact:true}).waitFor();
+          await page.getByText('查看全站按日明细',{exact:true}).click();
+          await page.getByRole('table',{name:'全站请求按日明细'}).waitFor();
+          await page.getByLabel('告警状态').selectOption('resolved');
+          await page.getByLabel('对象 UUID').fill(issueId);
+          await page.getByRole('button',{name:'查询告警',exact:true}).click();
+          const row=page.getByRole('table',{name:'账务告警记录'}).locator('tbody tr').filter({hasText:issueId});
+          await row.getByRole('button',{name:'查看告警'}).click();
+          const drawer=page.getByRole('dialog',{name:'账务告警详情'});
+          await drawer.getByRole('heading',{name:'关联请求'}).waitFor();
+          assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth &&
+            [...document.querySelectorAll('dialog[open]')].every(d=>d.scrollWidth<=d.clientWidth+1)));
+        }finally{await ctx.close();}
+      }
+    }finally{await browser.close();}
+  }
+  const restoredOperations=await request('/api/admin/operations',{sessionOverride:root,method:'POST',body:{
+    action:'publish',expectedVersion:operations.version,settings:originalOperations.settings,reason:'Restore fixture login retention'
+  }});
+  assert.equal(restoredOperations.status,200);
 });
 
 test('managed channel lifecycle preserves one route and the billing snapshot', async () => {

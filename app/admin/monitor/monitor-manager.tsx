@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, ApiError, money, useData } from '../../console';
 import { Drawer } from '../drawer';
+import type {MonitorPage} from '@/lib/admin-monitor';
+import {BillingAlerts,Performance} from './performance';
 import { ActionFeedback } from '../list-controls';
 
 const endpoint = '/api/admin/channels';
@@ -49,6 +51,7 @@ export function MonitorManager({ timeZone }: { timeZone: string }) {
   const [base, setBase] = useState<{ asOf: string; url: string; at: number } | null>(null);
   const url = endpoint + '/health?days=' + days + '&tz=' + encodeURIComponent(timeZone);
   const health = useData<Health>(url, auto ? refreshMs : 0);
+  const performance=useData<MonitorPage>('/api/admin/monitor?days='+days+'&tz='+encodeURIComponent(timeZone),auto?refreshMs:0);
   const data = health.data;
 
   useEffect(() => {
@@ -120,7 +123,7 @@ export function MonitorManager({ timeZone }: { timeZone: string }) {
         <label>图表指标<select value={metric} onChange={e => setMetric(e.target.value as ChartMetric)}>
           {chartMetrics.map(key => <option key={key} value={key}>{metricLabels[key]}</option>)}
         </select></label>
-        <button type="button" onClick={health.refresh}>刷新</button>
+        <button type="button" onClick={()=>{health.refresh();performance.refresh();}}>刷新</button>
         <button type="button" aria-pressed={auto} onClick={() => setAuto(!auto)}>{auto ? '暂停自动刷新' : '开启自动刷新'}</button>
         {data?.canPatrol && <button type="button" className="push primary" onClick={() => { setPatrolAsk(true); setPatrolError(''); setPatrolNotice(''); }}>
           全站巡检</button>}
@@ -141,6 +144,9 @@ export function MonitorManager({ timeZone }: { timeZone: string }) {
         </dl>
       </>}
     </section>
+
+    <Performance value={performance.data} error={performance.error}/>
+    {performance.data?.canSeeAlerts&&<BillingAlerts timeZone={timeZone}/>}
 
     <section className="panel" aria-labelledby="monitor-trend-title">
       <h2 id="monitor-trend-title">按日趋势 · {metricLabels[metric]}</h2>

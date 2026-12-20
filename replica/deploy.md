@@ -1,5 +1,13 @@
 # OpenToken 小范围试点部署
 
+## 14.5 正式试点发布
+
+[发布提交 b51a0ab](https://github.com/316878750/opentoken/commit/b51a0abbe8cd7656a80d3bd37a1714d247f1000f) · [模型相关设置](https://opentoken-pilot.onrender.com/admin/settings)
+
+- 正式库迁移前验证 44 表加密备份，账务异常为 0。迁移 026 和运行角色校验通过，现有渠道与费率核对一致。Render 健康检查及模型相关设置接口均返回 200。
+- 1360 和 390 像素视口验证模型参数、思考适配、默认输出和保活预览；两笔正式调用使用内置模拟上游，逐笔用冻结费率复算预占、扣款、释放与钱包流水。流式请求沿用受理前版本，非流式请求使用新版本，最终无在途预占。
+- 正式入口超上限请求无预占、无扣款。上游主动超量返回使用同版本的隔离模拟供应商验收，确认待核对且无扣费。已恢复模拟设置、撤销测试密钥并停用验收账号。8.3 继续暂停。
+
 ## 14.4 正式试点发布
 
 [发布提交 c50f3d3](https://github.com/316878750/opentoken/commit/c50f3d3891a4b91615736aed4bfcf2498c58be13) · [正式登录](https://opentoken-pilot.onrender.com/login) · [系统设置](https://opentoken-pilot.onrender.com/admin/settings)

@@ -1,6 +1,7 @@
 'use client';
 
 import type {ApiLine} from '@/lib/console-settings';
+import {SiteBrandLink,useSiteBrand} from './site-brand';
 import {ThemeSwitch,Glyph} from './workbench';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { CallBucket, DashboardTrend, TrendGranularity, UsageDay } from '@/lib/reports';
@@ -98,6 +99,7 @@ function ErrorNote({error}:{error:string}) { return error ? <p className="error"
 function Placeholder({error}:{error:string}) { return <p className="panel muted">{error ? '暂时无法读取数据。' : '正在读取数据…'}</p>; }
 
 export function Login({selection,pricingModel}:{selection?:CatalogSelection;pricingModel?:string}) {
+  const {name}=useSiteBrand();
   const registration=useData<{enabled:boolean}>('/api/registration');
   const [signup,setSignup]=useState(false);
   const [signupNotice,setSignupNotice]=useState('');
@@ -142,8 +144,8 @@ export function Login({selection,pricingModel}:{selection?:CatalogSelection;pric
     finally{setBusy(false);}
   }
   if(signup)return <main className="login"><form className="panel" onSubmit={register}>
-    <div className="login-brand"><a className="brand" href="/">OpenToken</a><ThemeSwitch/></div>
-    <Heading title="注册 OpenToken" description="用邮箱验证身份并设置密码。"/>
+    <div className="login-brand"><SiteBrandLink/><ThemeSwitch/></div>
+    <Heading title={'注册 '+name} description="用邮箱验证身份并设置密码。"/>
     <label>邮箱<input name="email" type="email" autoComplete="email" maxLength={254} required/></label>
     {signupNotice&&<p role="status">{signupNotice}</p>}
     <ErrorNote error={error}/>
@@ -151,7 +153,7 @@ export function Login({selection,pricingModel}:{selection?:CatalogSelection;pric
     <button type="button" disabled={busy} onClick={()=>{setSignup(false);setError('');setSignupNotice('');}}>返回登录</button>
   </form></main>;
   return <main className="login"><form className="panel" action="/api/session/login" method="post" onSubmit={submit}>
-    <div className="login-brand"><a className="brand" href="/">OpenToken</a><ThemeSwitch/></div><Heading title="登录控制台" description="登录后可创建 API 密钥并查看每笔调用费用。" />
+    <div className="login-brand"><SiteBrandLink/><ThemeSwitch/></div><Heading title="登录控制台" description="登录后可创建 API 密钥并查看每笔调用费用。" />
     <label>邮箱<input type="email" name="email" autoComplete="username" readOnly={challenge} required /></label>
     <label hidden={challenge}>密码<input type="password" name="password" autoComplete="current-password" readOnly={challenge} required /></label>
     {challenge && <><label key={recovery?'recovery':'code'}>{recovery?'一次性恢复码':'验证器验证码'}

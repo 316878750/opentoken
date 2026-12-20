@@ -9,6 +9,7 @@ import { Glyph, SiteBar,Workbench } from '../workbench';
 import { apiLines,consoleDisplay } from '@/lib/admin-console-settings';
 import { consoleSettingsDefaults,sideLabels } from '@/lib/console-settings';
 import { ApiLines,Faq,ServiceStatus } from '../console-information';
+import { brandPolicy } from '@/lib/admin-site-brand';
 import {AccountSecurity} from '../account-security';
 
 const screens = ['dashboard','pricing','keys','usage','redeem','help','security','faq','api-lines','status'] as const;
@@ -27,6 +28,15 @@ export default async function Screen({ params,searchParams }: {
   params:Promise<{screen:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
 }) {
   const { screen } = await params;
+  if(screen==='terms'||screen==='privacy'){
+    const policy=await brandPolicy(screen);
+    if(!policy)notFound();
+    const settings=await consoleDisplay();
+    return <><SiteBar area="market" top={settings.top}/><main className="workspace">
+      <article className="panel site-policy"><h1>{screen==='terms'?'用户协议':'隐私政策'}</h1>
+        {policy.split(/\n\s*\n/).filter(Boolean).map((part,index)=><p key={index}>{part}</p>)}
+      </article></main></>;
+  }
   if (screen !== 'login' && !screens.some(item => item === screen)) notFound();
   if(screen==='status'){
     const settings=await consoleDisplay().catch(()=>consoleSettingsDefaults);

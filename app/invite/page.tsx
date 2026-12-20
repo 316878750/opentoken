@@ -4,7 +4,7 @@ import { inviteSetupCookie, localInviteSetupCookie } from '@/lib/invite';
 import { InviteForm } from './invite-form';
 
 export const metadata: Metadata = {
-  title:'设置试点账号密码 | OpenToken',
+  title:'设置试点账号密码',
   referrer:'no-referrer',
   robots:{index:false,follow:false},
 };

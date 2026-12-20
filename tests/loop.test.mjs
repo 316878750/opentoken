@@ -3496,3 +3496,91 @@ test('console settings publish safe content and menus without changing route aut
   }
   assert.equal((await publish(initial.settings,saved.data.version)).status,200);
 });
+
+test('site brand publish renders a local raster logo, home, footer and plain-text policies in both themes',async()=>{
+  await changeAdminRole(owner,'system_admin','initial_setup');
+  await changeAdminRole(staff,'operator');
+  const signIn=async email=>{
+    const response=await request('/api/session/login',loginPayload(email));
+    assert.equal(response.status,200);
+    return response.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
+  };
+  const root=await signIn('owner@example.test');
+  const operator=await signIn('staff@example.test');
+  const member=await signIn('pilot-a@example.test');
+  const endpoint='/api/admin/site-brand';
+  const read=sessionOverride=>request(endpoint,{sessionOverride});
+  const initial=(await read(root)).data;
+  assert.deepEqual([initial.canWrite,initial.version,initial.hasLogo],[true,0,false]);
+  assert.equal((await read(operator)).data.canWrite,false);
+  assert.equal((await read(member)).status,403);
+  assert.equal((await request(endpoint,{session:false})).status,401);
+  const settings={name:'Harbor Fixture',homeTitle:'Fixture model catalog',homeIntro:'Fixture homepage text',footer:'Fixture site footer',
+    terms:'Fixture terms <b>as text</b>\n\nSecond terms paragraph',privacy:'Fixture privacy policy'};
+  const publish=(version,settings,logo,sessionOverride=root)=>request(endpoint,{method:'POST',sessionOverride,
+    body:{expectedVersion:version,settings,logo,reason:'Site appearance fixture'}});
+  const removed={action:'remove'};
+  const oldRoot=root.split('; ').filter(value=>!value.startsWith('opentoken_admin_')).join('; ');
+  assert.equal((await publish(0,settings,removed,operator)).status,403);
+  assert.equal((await publish(0,settings,removed,oldRoot)).status,403);
+  const fake=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>').toString('base64');
+  assert.equal((await publish(0,settings,{action:'replace',data:fake})).data.error.code,'site_brand_logo');
+  assert.equal((await publish(0,{...settings,footer:'mg_'+'x'.repeat(43)},removed)).data.error.code,'site_brand_secret');
+  const {default:sharp}=await import('sharp');
+  const data=(await sharp({create:{width:72,height:40,channels:4,background:'#2563eb'}}).png().toBuffer()).toString('base64');
+  const created=await publish(0,settings,{action:'replace',data});
+  assert.equal(created.status,200,JSON.stringify(created.data));
+  assert.equal((await publish(0,settings,removed)).status,409);
+  const logo=await fetch(base+'/brand-logo?v=1');
+  assert.equal(logo.status,200);
+  assert.equal(logo.headers.get('content-type'),'image/webp');
+  assert.equal(logo.headers.get('x-content-type-options'),'nosniff');
+  const image=await sharp(Buffer.from(await logo.arrayBuffer())).metadata();
+  assert.deepEqual([image.format,image.width,image.height],['webp',72,40]);
+  assert.match(await (await fetch(base+'/terms')).text(),/Fixture terms &lt;b&gt;as text&lt;\/b&gt;/);
+  assert.equal((await fetch(base+'/privacy')).status,200);
+  assert.match(await (await fetch(base+'/login')).text(),/Harbor Fixture/);
+  assert.match(await (await fetch(base+'/admin/settings',{headers:{cookie:root}})).text(),/Harbor Fixture/);
+  const audit=(await request('/api/admin/operation-logs?action=brand.publish',{sessionOverride:root})).data.items;
+  assert.equal(audit[0].details.revision,1);
+  assert.doesNotMatch(JSON.stringify(audit),/Fixture terms|Harbor Fixture/);
+
+  if(process.env.OPENTOKEN_PLAYWRIGHT_MODULE){
+    const {chromium}=await import(process.env.OPENTOKEN_PLAYWRIGHT_MODULE);
+    const browser=await chromium.launch({channel:process.env.OPENTOKEN_CHROME_CHANNEL});
+    try{
+      for(const width of [1360,390]){
+        const context=await browser.newContext({viewport:{width,height:844},isMobile:width===390,hasTouch:width===390});
+        try{
+          const page=await context.newPage();
+          await page.goto(base);
+          for(const theme of ['light','dark']){
+            if(theme==='dark')await page.getByRole('button',{name:'切换至石墨模式'}).click();
+            await page.getByRole('heading',{name:settings.homeTitle,exact:true}).waitFor();
+            await page.getByText(settings.homeIntro,{exact:true}).waitFor();
+            assert.match(await page.title(),/Fixture model catalog · Harbor Fixture/);
+            const brand=page.getByRole('link',{name:'Harbor Fixture 大模型广场',exact:true});
+            await brand.locator('img').waitFor();
+            await page.waitForFunction(()=>document.querySelector('.site-brand img')?.naturalWidth>0);
+            const footer=page.locator('footer.site-footer');
+            await footer.getByText(settings.footer,{exact:true}).waitFor();
+            await footer.getByRole('link',{name:'用户协议',exact:true}).click();
+            await page.getByText('Fixture terms <b>as text</b>',{exact:true}).waitFor();
+            assert.equal(await page.locator('article b').count(),0);
+            await page.locator('footer.site-footer').getByRole('link',{name:'隐私政策',exact:true}).click();
+            await page.getByText(settings.privacy,{exact:true}).waitFor();
+            assert.equal(await page.locator('html').getAttribute('data-theme'),theme);
+            assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+            await page.goto(base);
+          }
+        }finally{await context.close();}
+      }
+    }finally{await browser.close();}
+  }
+  assert.equal((await publish(1,{...settings,homeIntro:'Updated text'},{action:'keep'})).status,200);
+  assert.equal((await fetch(base+'/brand-logo?v=2')).status,200);
+  assert.equal((await publish(2,initial.settings,removed)).status,200);
+  assert.equal((await fetch(base+'/brand-logo')).status,404);
+  assert.equal((await fetch(base+'/terms')).status,404);
+  assert.equal((await fetch(base+'/privacy')).status,404);
+});

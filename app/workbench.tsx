@@ -2,6 +2,7 @@
 
 import {useEffect,useState,type ReactNode} from 'react';
 import {consoleSettingsDefaults,topLabels,type ConsoleSettings} from '@/lib/console-settings';
+import {SiteBrandLink} from './site-brand';
 import {NavigationMenu} from './navigation-menu';
 
 export function Glyph({path}:{path:string}){
@@ -27,7 +28,7 @@ export function SiteBar({area,role,top}:{area:'market'|'console'|'admin';role?:s
     (area==='market'&&id==='market')||(area==='console'&&id==='dashboard')?'page':undefined}
     href={id==='market'?'/':'/'+id}>{topLabels[id]}</a>);
   return <header className="site-bar">
-    <a className="brand" href="/" aria-label="OpenToken 大模型广场">OpenToken</a>
+    <SiteBrandLink/>
     <div className="site-links">{links}</div>
     {!!links.length&&<details className="site-links-mobile"><summary>顶部链接</summary><div>{links}</div></details>}
     <div className="site-actions">

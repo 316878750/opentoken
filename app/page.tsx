@@ -1,3 +1,5 @@
+import {brandDisplay} from '@/lib/admin-site-brand';
+import {brandDisplayDefaults} from '@/lib/site-brand';
 import {headers} from 'next/headers';
 import {consoleDisplay} from '@/lib/admin-console-settings';
 import {displayEntries} from '@/lib/admin-directory';
@@ -7,7 +9,10 @@ import { Market } from './market';
 import './market.css';
 
 export const dynamic='force-dynamic';
-export const metadata={title:'大模型广场 · OpenToken'};
+export async function generateMetadata(){
+  const {homeTitle,name}=await brandDisplay().catch(()=>brandDisplayDefaults);
+  return {title:{absolute:homeTitle+' · '+name}};
+}
 
 async function siteOrigin(){
   const h=await headers();

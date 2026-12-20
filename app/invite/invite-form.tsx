@@ -1,5 +1,6 @@
 'use client';
 
+import {useSiteBrand} from '../site-brand';
 import { useEffect, useState, type FormEvent } from 'react';
 
 export function InviteForm({pendingSetup}: {pendingSetup: boolean}) {
@@ -7,6 +8,7 @@ export function InviteForm({pendingSetup}: {pendingSetup: boolean}) {
   const [canRetry,setCanRetry] = useState(pendingSetup);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
+  const {name}=useSiteBrand();
   const canSetPassword = Boolean(token) || canRetry;
 
   useEffect(() => {
@@ -51,7 +53,7 @@ export function InviteForm({pendingSetup}: {pendingSetup: boolean}) {
   }
 
   return <div className="panel">
-    <span className="badge">OpenToken</span>
+    <span className="badge">{name}</span>
     <div className="heading"><h1>设置试点账号密码</h1>
       {canSetPassword && <p>设置完成后，使用受邀邮箱和新密码登录。</p>}
     </div>

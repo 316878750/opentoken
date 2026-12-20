@@ -2,6 +2,7 @@
 
 import {useEffect,useState} from 'react';
 import type {ConsoleSettings} from '@/lib/console-settings';
+import {useSiteBrand} from './site-brand';
 import {Glyph,SiteBar} from './workbench';
 import {useRouter} from 'next/navigation';
 import {maxPriceMicros,pricedModels,priceFields,priceLabels,type MarketModel,type PriceField} from '@/lib/market-catalog';
@@ -116,10 +117,11 @@ export function Market({models,origin='',top}:{models:MarketModel[]|null;origin?
     try{await navigator.clipboard.writeText(url);setEndpointCopy(model+'|'+name);setCopyNotice('已复制 '+name+' 接入地址 '+url);}
     catch{setCopyNotice('请选中接入地址后手动复制。');}
   }
+  const brand=useSiteBrand();
   return <div className="market">
     <SiteBar area="market" top={top}/>
     <main className="market-main">
-      <div className="market-intro"><div><h1>大模型广场</h1><p>比较模型能力与标准价格。登录后可查看分组报价并获取调用示例。</p></div>
+      <div className="market-intro"><div><h1>{brand.homeTitle}</h1>{brand.homeIntro&&<p className="site-copy">{brand.homeIntro}</p>}</div>
         {models && <ContextWindows models={models}/>}</div>
       <section aria-label="公开模型目录">
         <div className="market-layout">

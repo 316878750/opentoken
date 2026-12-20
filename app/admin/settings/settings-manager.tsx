@@ -2,6 +2,7 @@
 import { useState, type FormEvent } from 'react';
 import type { SettingsRead, SettingVersion } from '@/lib/admin-settings';
 import { api } from '../../console';
+import {SiteBrandSettings} from './site-brand-settings';
 import {ConsoleSettings} from './console-settings';
 import {OperationsSettings} from './operations-settings';
 import {ModelRuntimeSettings} from './model-runtime-settings';
@@ -58,9 +59,9 @@ export function SettingsManager({initial}:{initial:SettingsRead}) {
     });
   }
   return <><section className="panel"><h1>系统设置</h1>
-    <div className="admin-tabs">{['运营设置','注册与系统设置','模型相关设置','仪表盘与导航管理','运营与额度','额度限制','速率限制设置','分组与模型定价设置',...(editable?['设置版本']:[])].map(tab=><button
+    <div className="admin-tabs">{['运营设置','注册与系统设置','模型相关设置','仪表盘与导航管理','站点个性化','运营与额度','额度限制','速率限制设置','分组与模型定价设置',...(editable?['设置版本']:[])].map(tab=><button
       key={tab} aria-pressed={section===tab} onClick={()=>setSection(tab)}>{tab}</button>)}</div>
-    {section==='仪表盘与导航管理'?<ConsoleSettings/>:section==='模型相关设置'?<ModelRuntimeSettings/>:section==='注册与系统设置'?<RegistrationSettings/>:section==='分组与模型定价设置'?<PricingSettings/>:section==='速率限制设置'?<QuotaSettings/>:section==='运营与额度'?<OperationsSettings/>:<>
+    {section==='站点个性化'?<SiteBrandSettings/>:section==='仪表盘与导航管理'?<ConsoleSettings/>:section==='模型相关设置'?<ModelRuntimeSettings/>:section==='注册与系统设置'?<RegistrationSettings/>:section==='分组与模型定价设置'?<PricingSettings/>:section==='速率限制设置'?<QuotaSettings/>:section==='运营与额度'?<OperationsSettings/>:<>
     <div className="tool-row"><span>当前版本 {page.current.version}</span></div>
     {section!=='设置版本' && <>
     <form onSubmit={save}>

@@ -132,3 +132,16 @@ button.theme-switch {display:inline-grid;place-items:center;width:34px;padding:0
   .wallet-summary .metrics dd {font-size:16px}
   .wallet-summary .metrics>div:first-child dd {font-size:25px}
 }
+
+.site-brand {display:inline-flex;align-items:center;gap:7px;min-width:0;flex-shrink:1}
+.site-brand img {width:36px;height:32px;object-fit:contain;flex:none}
+.site-brand span {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.site-copy,.site-footer p,.site-policy p {white-space:pre-wrap;overflow-wrap:anywhere}
+.site-footer {max-width:1280px;margin-inline:auto;padding:18px 22px;color:var(--zc-color-text-muted)}
+.site-footer nav {display:flex;flex-wrap:wrap;gap:10px 18px}
+.site-logo-preview {display:block;max-width:128px;max-height:64px;object-fit:contain}
+.site-policy {max-width:800px;margin-inline:auto;line-height:1.7}
+@media(max-width:44rem){
+  .site-brand {gap:5px}
+  .site-brand img {width:25px;height:24px}
+}

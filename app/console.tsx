@@ -14,18 +14,18 @@ type GuideKey = Pick<KeyRow,'id'|'name'|'prefix'|'groupId'|'groupName'> & {ipRes
 type KeyOptions = {active:GuideKey[];groups:{id:string;name:string}[];ipPolicyAvailable:boolean;ingressBaseUrl:string|null};
 type RequestRow = {id:string;prefix:string;model:string;status:string;reservedMicros:string;releasedMicros:string|null;standardMicros:string|null;
   chargedMicros:string|null;ledgerDeltaMicros:string|null;inputTokens:number|null;cachedTokens:number|null;outputTokens:number|null;createdAt:string;updatedAt:string;durationMs:number|null;upstreamRequestId:string|null};
-type Wallet = {balanceMicros:string;heldMicros:string;refundHeldMicros?:string;availableMicros:string;asOf:string;activeKeys:number;
+type Wallet = {operations?:{low:string;units:number|null};balanceMicros:string;heldMicros:string;refundHeldMicros?:string;availableMicros:string;asOf:string;activeKeys:number;
   requestsLastMinute:number;accountRpmLimit:number|null;accountTpmLimit:number|null;accountConcurrentLimit:number|null;occupiedKeySlots:number;keySlotLimit:number|null;
   requests:number;todayRequests:number;tokens:string;todayTokens:string;chargedMicros:string;standardMicros:string;
   todayChargedMicros:string;reviewCount:number};
 type UsagePage = {items:RequestRow[];nextCursor:string|null;days:UsageDay[]};
-type WalletEntry = {id:string;kind:'redemption'|'usage'|'stripe_refund'|'stripe_refund_reversal';deltaMicros:string;requestId:string|null;createdAt:string};
+type WalletEntry = {id:string;kind:'redemption'|'usage'|'stripe_refund'|'stripe_refund_reversal'|'welcome_credit'|'invite_credit'|'referral_credit';deltaMicros:string;requestId:string|null;createdAt:string};
 const ledgerKind:Record<WalletEntry['kind'],string> = {
-  redemption:'额度到账',usage:'模型扣费',stripe_refund:'充值退款',stripe_refund_reversal:'退款失败返还',
+  redemption:'额度到账',welcome_credit:'新用户初始额度',invite_credit:'受邀奖励',referral_credit:'推荐奖励',usage:'模型扣费',stripe_refund:'充值退款',stripe_refund_reversal:'退款失败返还',
 };
 type WalletPage = {items:WalletEntry[];nextCursor:string|null};
 type CreditReceipt = {receipt:{id:string;amountMicros:string;createdAt:string};replayed:boolean;
-  wallet:Pick<Wallet,'balanceMicros'|'heldMicros'|'refundHeldMicros'|'availableMicros'>};
+  wallet:Pick<Wallet,'balanceMicros'|'heldMicros'|'refundHeldMicros'|'availableMicros'|'operations'>};
 
 export class ApiError extends Error {
   constructor(public status:number, message:string, public requestId?:string, public code?:string) { super(message); }
@@ -230,6 +230,19 @@ function UsageTrend({tz}:{tz:string}) {
   </section>{data && <CostSources data={data} tz={tz}/>}</>;
 }
 
+function BalanceNotice({wallet,link=false}:{wallet:Pick<Wallet,'operations'|'availableMicros'>;link?:boolean}){
+  const policy=wallet.operations;
+  if(!policy)return null;
+  const available=BigInt(wallet.availableMicros);
+  const low=BigInt(policy.low)>0n&&available<BigInt(policy.low);
+  const units=policy.units===null?null:available*BigInt(policy.units);
+  const suffix=units===null?'':String(units%1000000n).padStart(6,'0').replace(/0+$/,'');
+  return <>
+    {units!==null&&<p className="muted">可用额度 {(units/1000000n).toLocaleString('zh-CN')}{suffix&&'.'+suffix} 单位（每美元 {policy.units?.toLocaleString('zh-CN')} 单位）</p>}
+    {low&&<p className="tip" role="status">可用余额低于 {money(policy.low)}。{link?<a href="/redeem">查看兑换与流水</a>:'有试点兑换码时可在下方兑换。'}</p>}
+  </>;
+}
+
 export function Dashboard({tz}:{tz:string}) {
   const {data,error,refresh} = useData<Wallet>('/api/dashboard?tz='+encodeURIComponent(tz),1200);
   return <><div className="dashboard-heading"><Heading title="概览" description="核对可用额度、预占和已结算费用。" />
@@ -244,6 +257,7 @@ export function Dashboard({tz}:{tz:string}) {
         <div><dt>预占金额</dt><dd data-testid="held">{money(data.heldMicros)}</dd></div>
         {data.refundHeldMicros && data.refundHeldMicros!=='0' && <div><dt>退款冻结</dt><dd>{money(data.refundHeldMicros)}</dd></div>}
       </dl>
+      <BalanceNotice wallet={data} link/>
       <p className="muted">{data.heldMicros!=='0' ? '预占额度暂留给处理中或待核对的请求。' : '当前没有预占额度。'}</p>
       {data.reviewCount>0 && <p><a href="/usage?status=review">查看 {data.reviewCount} 笔待核对请求</a></p>}
     </section>
@@ -1043,7 +1057,7 @@ export function Redeem({tz}:{tz:string}) {
         method:'POST',body:JSON.stringify({code}),signal:AbortSignal.timeout(15000),
       });
       setReceipt(result); setCode(''); setKind(''); setCursors([]);
-      wallet.replaceAndRefresh(result.wallet); history.refresh();
+      wallet.replaceAndRefresh({...result.wallet,operations:wallet.data?.operations}); history.refresh();
     } catch (error) {
       setFeedback(error instanceof ApiError && error.status<500 ? error.message :
         '提交结果暂未确认。可以用同一码重试，已到账的额度只会记一次。');
@@ -1055,6 +1069,7 @@ export function Redeem({tz}:{tz:string}) {
 
   return <><Heading title="兑换与流水" description="兑换试点额度，核对到账和已结算扣费。" />
     <section className="panel" aria-labelledby="redeem-balance"><h2 id="redeem-balance">余额</h2>
+      {wallet.data&&<BalanceNotice wallet={wallet.data}/> }
       {balances ? <dl className="metrics">
         <div><dt>可用余额</dt><dd>{money(balances.availableMicros)}</dd></div>
         <div><dt>账面余额</dt><dd>{money(balances.balanceMicros)}</dd></div>

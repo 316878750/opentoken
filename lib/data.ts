@@ -38,7 +38,7 @@ export function digest(namespace: string, value: string) {
 }
 
 export async function ensureWallet(userId: string) {
-  await store().db.query('INSERT INTO gateway.wallets (user_id) VALUES ($1) ON CONFLICT DO NOTHING',[userId]);
+  await store().db.query('SELECT gateway.operations_login($1)',[userId]);
 }
 
 export async function lockAccount(tx:PoolClient,userId:string) {

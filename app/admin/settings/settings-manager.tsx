@@ -2,6 +2,7 @@
 import { useState, type FormEvent } from 'react';
 import type { SettingsRead, SettingVersion } from '@/lib/admin-settings';
 import { api } from '../../console';
+import {OperationsSettings} from './operations-settings';
 import {QuotaSettings} from './quota-settings';
 import {PricingSettings} from './pricing-settings';
 import { ActionFeedback } from '../list-controls';
@@ -54,9 +55,9 @@ export function SettingsManager({initial}:{initial:SettingsRead}) {
     });
   }
   return <><section className="panel"><h1>系统设置</h1>
-    <div className="admin-tabs">{['运营设置','额度限制','速率限制设置','分组与模型定价设置',...(editable?['设置版本']:[])].map(tab=><button
+    <div className="admin-tabs">{['运营设置','运营与额度','额度限制','速率限制设置','分组与模型定价设置',...(editable?['设置版本']:[])].map(tab=><button
       key={tab} aria-pressed={section===tab} onClick={()=>setSection(tab)}>{tab}</button>)}</div>
-    {section==='分组与模型定价设置'?<PricingSettings/>:section==='速率限制设置'?<QuotaSettings/>:<>
+    {section==='分组与模型定价设置'?<PricingSettings/>:section==='速率限制设置'?<QuotaSettings/>:section==='运营与额度'?<OperationsSettings/>:<>
     <div className="tool-row"><span>当前版本 {page.current.version}</span></div>
     {section!=='设置版本' && <>
     <form onSubmit={save}>

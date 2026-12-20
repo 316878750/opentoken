@@ -75,13 +75,14 @@ export function UserManager({timeZone}:{timeZone:string}) {
         setEditor(null); setNotice(kind==='delete' ? '该 OpenToken 账号已删除。' : '用户变更已保存。');
       } else if (inviting) {
         const id = operationId || crypto.randomUUID();
+        const referrerId=String(fields.get('referrerId')??'').trim()||undefined;
         setOperationId(id);
         const username=String(fields.get('username')??'').trim(),displayName=String(fields.get('displayName')??'').trim(),note=String(fields.get('note')??'').trim();
         if(!username&&(displayName||note)){setError('请先填写用户名。');setOperationId('');return;}
-        const result = await api<{link:string;profilePending?:boolean}>(endpoint+'/invitations',{
-          method:'POST',body:JSON.stringify({email:inviteEmail,operationId:id,profile:username?{username,displayName,note}:undefined}),signal:AbortSignal.timeout(18000),
+        const result = await api<{link:string;profilePending?:boolean;rewardPending?:boolean}>(endpoint+'/invitations',{
+          method:'POST',body:JSON.stringify({email:inviteEmail,operationId:id,referrerId,profile:username?{username,displayName,note}:undefined}),signal:AbortSignal.timeout(18000),
         });
-        setInviteLink(result.link);setNotice(result.profilePending?'邀请链接已签发，资料未保存，请在用户列表编辑。':'邀请链接已签发。');
+        setInviteLink(result.link);setNotice(result.rewardPending?'邀请链接已签发，推荐奖励未登记。':result.profilePending?'邀请链接已签发，资料未保存，请在用户列表编辑。':'邀请链接已签发。');
       }
     } catch (failure) {
       if (failure instanceof ApiError) {
@@ -200,6 +201,7 @@ export function UserManager({timeZone}:{timeZone:string}) {
       </> : <form onSubmit={submit}>
         {data.canWrite&&<>
           <label>用户名<input name="username" maxLength={64} placeholder="仅含字母、汉字、数字、点、下划线或连字符"/></label>
+          <label>推荐人账号 ID（可选）<input name="referrerId" maxLength={36} placeholder="从用户列表复制账号 ID"/></label>
           <label>显示名称<input name="displayName" maxLength={160} placeholder="请输入显示名称"/></label>
           <label>备注<textarea name="note" rows={3} maxLength={500} placeholder="请输入备注（仅管理员可见）"/></label></>}
         <label>收件邮箱<input type="email" required maxLength={254} disabled={busy} value={inviteEmail}

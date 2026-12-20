@@ -25,7 +25,7 @@ export async function redeemCredit(user:string, code:string):Promise<Redemption>
 }
 
 export async function walletEntries(user:string,{kind,cursor}:{
-  kind?:'redemption'|'usage'|'stripe_refund'|'stripe_refund_reversal';cursor?:string
+  kind?:'redemption'|'usage'|'stripe_refund'|'stripe_refund_reversal'|'welcome_credit'|'invite_credit'|'referral_credit';cursor?:string
 }) {
   const {rows} = await store().db.query<{id:string}>(`SELECT e.id,e.kind,e.delta_micros::text AS "deltaMicros",
     e.request_id AS "requestId",e.created_at AS "createdAt"

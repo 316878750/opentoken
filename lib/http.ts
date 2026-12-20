@@ -2,6 +2,7 @@ import {directory,directoryChange,changeEntry} from './admin-directory';
 import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import * as z from 'zod';
+import { readOperations,changeOperations,operationsInput } from './operations';
 import { readAdminQuota,publishQuota,quotaInput } from './admin-quota';
 import { readPricing,writePricing,pricingInput } from './admin-pricing';
 import { readSettings, settingsChange, settingsPage, writeSettings, siteDisplay } from './admin-settings';
@@ -44,7 +45,7 @@ const keyPatch = z.union([
   z.strictObject({status:z.enum(['active','disabled'])}),
   keyInput.omit({groupId:true}).partial().strict().refine(edit=>Object.keys(edit).length>0),
 ]);
-const ledgerFilter = z.object({kind:z.enum(['redemption','usage','stripe_refund','stripe_refund_reversal']).optional(),cursor:z.uuid().optional()});
+const ledgerFilter = z.object({kind:z.enum(['redemption','usage','stripe_refund','stripe_refund_reversal','welcome_credit','invite_credit','referral_credit']).optional(),cursor:z.uuid().optional()});
 const trendRange = z.enum(['7','30']).default('7');
 const checkoutInput = z.discriminatedUnion('kind',[
   z.strictObject({kind:z.literal('credit'),nonce:z.uuid(),amountCents:z.union([z.literal(500),z.literal(2000),z.literal(5000)]).optional()}),
@@ -207,6 +208,11 @@ export async function handle(req: NextRequest) {
     const user = await sessionUser(token);
     if (!user) throw new Fault(401,'session_required','请先登录。');
     if(route==='GET /api/security')return json(await securityStatus(user));
+    if (route==='GET /api/admin/operations')return json(await readOperations(user));
+    if (route==='POST /api/admin/operations'){
+      const saved=await changeOperations(user,parse(operationsInput,await body(req)),hasRecentAdminAuth(req,token));
+      return json(saved,200,saved.requestId);
+    }
     if (route==='GET /api/admin/quota')return json(await readAdminQuota(user));
     if (route==='POST /api/admin/quota'){
       const saved=await publishQuota(user,parse(quotaInput,await body(req,65536)),hasRecentAdminAuth(req,token));

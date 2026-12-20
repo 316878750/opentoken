@@ -2,7 +2,7 @@ import {changeEntry,profileBody} from './admin-directory';
 import { randomUUID } from 'node:crypto';
 import * as z from 'zod';
 import { adminRole, type AdminRole } from './admin';
-import { store } from './data';
+import { store,transaction } from './data';
 import { Fault } from './gateway';
 import { generatePilotInvitation, inviteRecipientDigest, PilotInviteError, pilotInvitesConfigured } from './pilot-invite.mjs';
 
@@ -21,7 +21,7 @@ export const userChangeInput = z.discriminatedUnion('action',[
     confirmation:z.string().trim().toLowerCase().pipe(z.uuid()),reason})}),
 ]);
 export const userInviteInput = z.strictObject({
-  email:z.string().trim().toLowerCase().pipe(z.email().max(254)),operationId:z.uuid(),profile:profileBody.optional(),
+  email:z.string().trim().toLowerCase().pipe(z.email().max(254)),operationId:z.uuid(),profile:profileBody.optional(),referrerId:z.uuid().optional(),
 });
 
 export type AdminUser = {
@@ -88,10 +88,14 @@ export async function inviteAdminUser(actor:string,input:z.infer<typeof userInvi
     if (role!=='system_admin' && role!=='operator') throw userFault('user_forbidden');
     throw new Fault(503,'invite_unavailable','此环境尚未配置用户邀请。');
   }
-  const {email,operationId,profile} = input;
-  if(profile && (!recent || await adminRole(actor)!=='system_admin'))throw userFault('user_forbidden');
+  const {email,operationId,profile,referrerId} = input;
+  if((profile||referrerId) && (!recent || await adminRole(actor)!=='system_admin'))throw userFault('user_forbidden');
   const requestId = randomUUID();
   const {db} = store();
+  if(referrerId){
+    const {rows:[eligibility]}=await db.query('SELECT gateway.account_access($1) IS NOT NULL AND EXISTS(SELECT 1 FROM gateway.wallets WHERE user_id=$1) AS eligible',[referrerId]);
+    if(!eligibility.eligible)throw new Fault(400,'invite_referrer','推荐人须为已登录的可用账号。');
+  }
   const {rows:[{denied}]} = await db.query<{denied:string|null}>(
     'SELECT gateway.admin_begin_user_invite($1,$2,$3,$4,$5) AS denied',
     [actor,requestId,operationId,email,inviteRecipientDigest(process.env.GATEWAY_SECRET,email)]);
@@ -104,8 +108,23 @@ export async function inviteAdminUser(actor:string,input:z.infer<typeof userInvi
   } catch (failure) {
     result = failure instanceof PilotInviteError && failure.definitive ? 'failed' : 'unknown';
   }
-  const {rows:[{canReveal}]} = await db.query<{canReveal:boolean}>(
-    'SELECT gateway.admin_finish_user_invite($1,$2,$3,$4) AS "canReveal"',[actor,randomUUID(),operationId,result]);
+  let rewardPending=false;
+  const finish=async(attribution:boolean)=>transaction(async tx=>{
+    const {rows:[{canReveal}]}=await tx.query<{canReveal:boolean}>(
+      'SELECT gateway.admin_finish_user_invite($1,$2,$3,$4) AS "canReveal"',[actor,randomUUID(),operationId,result]);
+    if(canReveal&&attribution&&link&&referrerId){
+      if(!invitedId||!z.uuid().safeParse(invitedId).success)throw new Error('Missing invite identity');
+      await tx.query('SELECT gateway.operations_record_invite($1,$2,$3,$4)',[actor,operationId,invitedId,referrerId]);
+    }
+    return canReveal;
+  });
+  let canReveal:boolean;
+  try{canReveal=await finish(true);}
+  catch(error){
+    if(!link||!referrerId)throw error;
+    canReveal=await finish(false);
+    rewardPending=true;
+  }
   if (!canReveal) throw userFault('user_forbidden',requestId);
   if (!link) throw userFault(result==='failed' ? 'invite_failed' : 'invite_unknown',requestId);
   if(profile){
@@ -113,7 +132,7 @@ export async function inviteAdminUser(actor:string,input:z.infer<typeof userInvi
     try{
       if(!invitedId||!z.uuid().safeParse(invitedId).success)throw new Error();
       await changeEntry(actor,{kind:'profile',name:invitedId,expected:null,body:profile},recent);
-    }catch{return {operationId,requestId,link,profilePending:true};}
+    }catch{return {operationId,requestId,link,profilePending:true,rewardPending};}
   }
-  return {operationId,requestId,link};
+  return {operationId,requestId,link,rewardPending};
 }

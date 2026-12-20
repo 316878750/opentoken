@@ -206,6 +206,12 @@ export async function verifyChannelForm(base,chromium,width,originalVersion) {
       }
       if(path.endsWith('-logs'))await button('查看详情').first().click();
       if(path==='settings'){
+        await button('运营与额度').click();
+        await page.getByLabel('新用户初始额度（美元）',{exact:true}).fill('2');
+        await button('预览运营设置').click();
+        await drawer.getByLabel('变更原因').waitFor();
+        await checkLayout('operations confirmation');
+        await button('取消',drawer).click();
         await button('速率限制设置').click();
         await button('添加规则').click();
         await page.getByLabel('请求数／分钟',{exact:true}).fill('20');

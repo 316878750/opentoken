@@ -84,7 +84,7 @@ function fakeAuth() {
     if (request.method==='POST' && authRequest.pathname==='/auth/v1/admin/generate_link') {
       const {type,email} = await readJson();
       if (type!=='invite' || request.headers.apikey!=='sb_secret_fixture' || authRequest.searchParams.get('redirect_to')!==base+'/invite' ||
-          !['invite@example.test','unknown-invite@example.test'].includes(email)) {
+          !['invite@example.test','unknown-invite@example.test','ops-invite@example.test'].includes(email)) {
         return json(400,{code:'unexpected_invitation',msg:'Unexpected invitation'});
       }
       inviteCalls.set(email,(inviteCalls.get(email) ?? 0)+1);
@@ -93,12 +93,13 @@ function fakeAuth() {
       const user = {...makeUser(crypto.randomUUID(),email),invited_at:new Date().toISOString()};
       invitedAccounts.set(email,{user});
       await withDatabaseOwner(()=>database.query('INSERT INTO auth.users(id,email) VALUES ($1,$2)',[user.id,email]));
-      return json(200,{...user,verification_type:'invite',hashed_token:fixtureInviteHash});
+      return json(200,{...user,verification_type:'invite',hashed_token:email==='ops-invite@example.test'?'b'.repeat(56):fixtureInviteHash});
     }
     if (request.method==='POST' && request.url==='/auth/v1/verify') {
       const body = await readJson();
-      const account = invitedAccounts.get('invite@example.test');
-      if (body.type!=='invite' || body.token_hash!==fixtureInviteHash || !account || account.verified) return json(401,{msg:'Invalid invite'});
+      const inviteEmail=body.token_hash==='b'.repeat(56)?'ops-invite@example.test':body.token_hash===fixtureInviteHash?'invite@example.test':null;
+      const account = invitedAccounts.get(inviteEmail);
+      if (body.type!=='invite' || !account || account.verified) return json(401,{msg:'Invalid invite'});
       account.verified = true;
       await withDatabaseOwner(()=>database.query('UPDATE auth.users SET email_confirmed_at=now() WHERE id=$1',[account.user.id]));
       return json(200,sessionFor(account.user));
@@ -152,7 +153,7 @@ test.before(async () => {
   }
   await database.exec(`CREATE SCHEMA auth;
     CREATE TABLE auth.users(id uuid PRIMARY KEY,email text NOT NULL,email_confirmed_at timestamptz,
-      banned_until timestamptz,deleted_at timestamptz);
+      banned_until timestamptz,deleted_at timestamptz,created_at timestamptz NOT NULL DEFAULT clock_timestamp());
     CREATE ROLE opentoken_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;`);
   for (const [email,id] of identities) await database.query('INSERT INTO auth.users VALUES ($1,$2,now())',[id,email]);
   admin = {query:async (sql,params) => {
@@ -3137,4 +3138,78 @@ test('admin quotas aggregate keys and requests, reject atomically and retain exi
   await publish(...initial.rules);
   const logs=(await read('/api/admin/operation-logs?action=quota.publish')).data.items;
   assert.equal(logs[0].details.revision,version);
+});
+test('initial and invitation credits are issued once and login retention preserves wallet and audit',async()=>{
+  await changeAdminRole(owner,'system_admin','initial_setup');
+  await changeAdminRole(staff,'operator');
+  const login=async(name,password)=>request('/api/session/login',loginPayload(name,password));
+  const getCookie=r=>{assert.equal(r.status,200,JSON.stringify(r.data));return r.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');};
+  const [root,operator,referrer]=await Promise.all(['owner@example.test','staff@example.test','pilot-a@example.test'].map(async e=>getCookie(await login(e))));
+  const read=(path,sessionOverride=root)=>request(path,{sessionOverride});
+  const path='/api/admin/operations';
+  const first=(await read(path)).data;
+  const post=(body,sessionOverride=root)=>request(path,{sessionOverride,method:'POST',body});
+  const publish=(expectedVersion,settings,sessionOverride=root)=>post({action:'publish',settings,expectedVersion,reason:'Isolated operations settings'},sessionOverride);
+  const config={welcome:'2000000',low:'4000000',invite:'1000000',referral:'750000',units:100,retentionDays:30};
+  assert.equal((await publish(first.version,config,operator)).status,403);
+  assert.equal((await read(path,referrer)).status,403);
+  const ref=(await read('/api/dashboard',referrer)).data;
+  assert.equal((await publish(first.version,config)).status,200);
+  assert.equal((await publish(first.version,config)).status,409);
+  const refId=identities.get('pilot-a@example.test');
+  const email='ops-invite@example.test',operationId=crypto.randomUUID();
+  const invite=()=>request('/api/admin/users/invitations',{method:'POST',sessionOverride:root,body:{email,operationId,referrerId:refId}});
+  assert.equal((await invite()).status,201);
+  assert.equal((await invite()).status,409);
+  const password='fixture-new-ops-password';
+  assert.equal((await request('/api/invite',{method:'POST',session:false,body:{token_hash:'b'.repeat(56),password}})).status,200);
+  const racing=process.env.OPENTOKEN_INTEGRATION_TEST_DATABASE_URL
+    ? await Promise.all(Array.from({length:4},()=>login(email,password)))
+    : [await login(email,password),await login(email,password)];
+  const user=getCookie(racing[0]);
+  for(const r of racing)assert.equal(r.status,200);
+  const balance=(await read('/api/dashboard',user)).data;
+  assert.equal(balance.balanceMicros,'3000000');
+  assert.deepEqual(balance.operations,{low:'4000000',units:100});
+  const ledger=async (cookie,kind)=> (await read('/api/wallet/entries'+(kind?'?kind='+kind:''),cookie)).data.items;
+  const entries=await ledger(user);
+  assert.deepEqual(entries.map(x=>[x.kind,x.deltaMicros]).sort(),[['invite_credit','1000000'],['welcome_credit','2000000']]);
+  const reward=await ledger(referrer,'referral_credit');
+  assert.deepEqual(reward.map(x=>x.deltaMicros),['750000']);
+  assert.equal((await read('/api/dashboard',referrer)).data.balanceMicros,String(BigInt(ref.balanceMicros)+750000n));
+  assert.equal((await ledger(root,'referral_credit')).length,0);
+  const olderEmail='pre-operations@example.test',older=crypto.randomUUID();
+  identities.set(olderEmail,older);
+  const oldLog=crypto.randomUUID(),newLog=crypto.randomUUID();
+  await withDatabaseOwner(async()=>{
+    await database.query("INSERT INTO auth.users(id,email,email_confirmed_at,created_at) VALUES ($1,$2,now(),now()-interval '1 year')",[older,olderEmail]);
+    await database.query(`INSERT INTO gateway.login_events(request_id,identifier_digest,outcome,occurred_at)
+      VALUES ($1,decode(repeat('ab',32),'hex'),'failure',now()-interval '31 days'),($2,decode(repeat('ab',32),'hex'),'failure',now())`,[oldLog,newLog]);
+  });
+  assert.equal((await read('/api/dashboard',getCookie(await login(olderEmail)))).data.balanceMicros,'0');
+  const target=invitedAccounts.get(email).user.id;
+  const stable=async()=>withDatabaseOwner(async()=>(await database.query(`
+    SELECT (SELECT jsonb_agg(to_jsonb(w) ORDER BY w.id) FROM gateway.wallet_entries w) entries,
+           (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.entry_id) FROM gateway.wallet_credit_lots l) lots,
+           (SELECT jsonb_agg(to_jsonb(u) ORDER BY u.id) FROM gateway.usage_requests u) usage,
+           (SELECT count(*)::int FROM gateway.security_events) security,
+           (SELECT count(*)::int FROM gateway.admin_audit_events WHERE action<>'operations.purge') audit,
+           (SELECT sum(remaining_micros)::text FROM gateway.wallet_credit_lots WHERE user_id=$1) remaining`,[target])).rows[0]);
+  const prior=await stable();
+  assert.equal(prior.remaining,'3000000');
+  assert.ok((await read(path)).data.eligible>=1);
+  const purge={action:'purge',expectedVersion:first.version+1,reason:'Isolated login retention'};
+  assert.equal((await post(purge,operator)).status,403);
+  assert.ok((await post(purge)).data.removed>=1);
+  assert.equal((await post(purge)).data.removed,0);
+  assert.deepEqual(await stable(),prior);
+  await withDatabaseOwner(async()=>{
+    const {rows}=await database.query('SELECT request_id FROM gateway.login_events WHERE request_id=ANY($1::uuid[])',[ [oldLog,newLog] ]);
+    assert.deepEqual(rows,[{request_id:newLog}]);
+  });
+  assert.deepEqual(await ledger(user),entries);
+  const log=(await read('/api/admin/operation-logs?action=operations.purge')).data.items;
+  assert.equal(log[0].details.removed,0);
+  assert.equal(log[0].details.retentionDays,30);
+  assert.equal((await publish(first.version+1,first.settings)).status,200);
 });

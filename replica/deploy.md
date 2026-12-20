@@ -1,5 +1,12 @@
 # OpenToken 小范围试点部署
 
+## 14.7 正式试点发布
+
+[发布提交 7c47796](https://github.com/316878750/opentoken/commit/7c477962a3b535cc13a12b3bfb4e3f517707432d) · [FAQ](https://opentoken-pilot.onrender.com/faq) · [API 线路](https://opentoken-pilot.onrender.com/api-lines) · [服务状态](https://opentoken-pilot.onrender.com/status)
+
+- 校验正式库 45 张表加密备份，账务异常为 0。迁移 027 及运行角色复核通过，既有渠道与费率一致。Render 健康检查和配置接口均返回 200。
+- Chrome 1360 和 390 像素视口通过临时配置验证 FAQ、状态公告、API 线路及示例切换、顶部和侧栏菜单。公开页与受保护入口均按权限响应。验收配置已恢复，审计保留发布记录。14.6 暂缓，8.3 继续暂停。
+
 ## 14.5 正式试点发布
 
 [发布提交 b51a0ab](https://github.com/316878750/opentoken/commit/b51a0abbe8cd7656a80d3bd37a1714d247f1000f) · [模型相关设置](https://opentoken-pilot.onrender.com/admin/settings)

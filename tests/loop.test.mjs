@@ -2069,6 +2069,10 @@ test('managed channel lifecycle preserves one route and the billing snapshot', a
   assert.equal(recovered.status,200);
   assert.equal(recovered.data.choices[0].message.content,'blue');
   assert.deepEqual(await failoverRow().then(row=>[row.consecutive_failures,row.cooldown_until,row.success]),[0,null,true]);
+  if(process.env.OPENTOKEN_PLAYWRIGHT_MODULE){
+    const {checkChannelBill}=await import('./stage14-browser.mjs');
+    await checkChannelBill(base,switched.data.id);
+  }
   await withDatabaseOwner(async()=>{
     const {rows} = await database.query(`SELECT outcome,details FROM gateway.admin_audit_events
       WHERE action='channel.failover' AND reason='failover_cleared' AND details->>'channelId'=$1
@@ -3039,6 +3043,10 @@ test('system settings publish atomically, enforce operator limits, and roll back
     assert.deepEqual([event.action,event.details.before,event.details.after],[action,before,afterVersion]);
   }
   await assert.rejects(database.query('SELECT * FROM gateway.setting_versions'),{code:'42501'});
+  if(process.env.OPENTOKEN_PLAYWRIGHT_MODULE){
+    const {checkSettingsAndPermissions}=await import('./stage14-browser.mjs');
+    await checkSettingsAndPermissions(base,original);
+  }
 });
 
 test('readiness detects missing console display privileges',async ()=>{
@@ -3361,6 +3369,11 @@ test('admin quotas aggregate keys and requests, reject atomically and retain exi
   const beforeTpmDenial=await snapshot();
   assert.equal((await run(c,'Actual tokens used up available room')).data.error.code,'quota_account_tpm');
   assert.deepEqual(await snapshot(),beforeTpmDenial);
+  if(process.env.OPENTOKEN_PLAYWRIGHT_MODULE){
+    const {checkQuotaBill}=await import('./stage14-browser.mjs');
+    await publish(rule('account',ids[0],{concurrent:1}));
+    await checkQuotaBill(base,ok.data.id);
+  }
   await publish(...initial.rules);
   const logs=(await read('/api/admin/operation-logs?action=quota.publish')).data.items;
   assert.equal(logs[0].details.revision,version);

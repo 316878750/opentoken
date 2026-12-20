@@ -11,6 +11,7 @@ import { adminAccess, hasRecentAdminAuth, recordLoginEvent, setRecentAdminAuth }
 import { issueAdminRedeem, listAdminRedeem, voidAdminRedeem } from './admin-redeem';
 import { channelDraftInput, channelBulkInput, channelPatrolInput, channelProbeInput, channelDisableInput, channelPublishInput, bulkChannels, changeChannel,
   channelHealth, patrolChannels, credentialInput,discoveryInput,registerCredential,discoverModels,listChannels, probeChannel, saveChannel } from './admin-channels';
+import { consoleChange,publishConsoleSettings,readConsoleSettings } from './admin-console-settings';
 import { publishModelRuntime,readModelRuntime,runtimeChange } from './admin-model-runtime';
 import { listAdminModels, modelAdminInput, writeAdminModel } from './admin-models';
 import { listAdminLogs, loginLogFilter, operationLogFilter } from './admin-logs';
@@ -263,6 +264,11 @@ export async function handle(req: NextRequest) {
     if (userAction) {
       const change = parse(userChangeInput,{action:userAction[2],payload:await body(req)});
       const saved = await writeAdminUser(user,parse(z.uuid(),userAction[1]),change,hasRecentAdminAuth(req,token));
+      return json(saved,200,saved.requestId);
+    }
+    if (route==='GET /api/admin/console-settings')return json(await readConsoleSettings(user));
+    if (route==='POST /api/admin/console-settings'){
+      const saved=await publishConsoleSettings(user,parse(consoleChange,await body(req)),hasRecentAdminAuth(req,token));
       return json(saved,200,saved.requestId);
     }
     if (route==='GET /api/admin/model-runtime')return json(await readModelRuntime(user));

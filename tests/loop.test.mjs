@@ -3412,3 +3412,87 @@ test('registration policy gates issuance while preserving existing login and inv
   assert.doesNotMatch(JSON.stringify(audit.data),/token_hash|fixture-registration-password|re_fixture_test_only|new-reg@example/);
   assert.equal((await publish(constrained.data.version,settings('invite',[],false),renewedRoot)).status,200);
 });
+
+test('console settings publish safe content and menus without changing route authorization',async()=>{
+  await changeAdminRole(owner,'system_admin','initial_setup');
+  await changeAdminRole(staff,'operator');
+  const signed=async email=>{
+    const response=await request('/api/session/login',loginPayload(email));
+    assert.equal(response.status,200);
+    return response.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
+  };
+  const root=await signed('owner@example.test');
+  const operator=await signed('staff@example.test');
+  const user=await signed('pilot-a@example.test');
+  const path='/api/admin/console-settings';
+  const read=sessionOverride=>request(path,{sessionOverride});
+  const initial=(await read(root)).data;
+  assert.equal(initial.canWrite,true);
+  assert.equal((await read(operator)).data.canWrite,false);
+  assert.equal((await read(user)).status,403);
+  assert.equal((await request(path,{session:false})).status,401);
+  const change=structuredClone(initial.settings);
+  change.faq=[{question:'Fixture FAQ',answer:'Literal <b>not HTML</b>'}];
+  change.maintenance='Fixture maintenance notice';
+  change.top=change.top.map(row=>row.id==='faq'?{...row,visible:true}:row);
+  change.side=change.side.map(row=>row.id==='usage'?{...row,visible:false}:row);
+  change.side.unshift(change.side.splice(change.side.findIndex(row=>row.id==='status'),1)[0]);
+  change.lines=change.lines.map(item=>item.id==='direct'?{...item,label:'Fixture direct route'}:item);
+  const publish=(settings,version=initial.version,sessionOverride=root)=>request(path,{method:'POST',sessionOverride,
+    body:{settings,expectedVersion:version,reason:'Console fixture settings'}});
+  assert.equal((await publish(change,initial.version,operator)).status,403);
+  const older=root.split('; ').filter(c=>!c.startsWith('opentoken_admin_')).join('; ');
+  assert.equal((await publish(change,initial.version,older)).status,403);
+  assert.equal((await publish({...change,lines:change.lines.map(row=>row.id==='direct'?{...row,url:'https://other.example/v1'}:row)})).status,400);
+  assert.equal((await publish({...change,side:change.side.map(row=>row.id==='security'?{...row,visible:false}:row)})).status,400);
+  assert.equal((await publish({...change,faq:[{question:'Fixture',answer:'mg_'+('a'.repeat(43))}]})).status,400);
+  const saved=await publish(change);
+  assert.equal(saved.status,200,JSON.stringify(saved.data));
+  assert.equal((await publish(change)).status,409);
+  const publicFaq=await fetch(base+'/faq');
+  assert.equal(publicFaq.status,200);
+  assert.match(await publicFaq.text(),/Fixture FAQ/);
+  assert.equal((await fetch(base+'/status')).status,200);
+  assert.equal((await fetch(base+'/api-lines',{redirect:'manual'})).status,307);
+  assert.equal((await fetch(base+'/usage',{headers:{cookie:user}})).status,200);
+  assert.equal((await fetch(base+'/admin/settings',{headers:{cookie:user}})).status,404);
+  const audit=await request('/api/admin/operation-logs?action=console.publish',{sessionOverride:root});
+  assert.ok(audit.data.items.some(item=>item.details.revision===saved.data.version));
+  assert.doesNotMatch(JSON.stringify(audit.data),/Fixture FAQ|Fixture maintenance/);
+
+  if(process.env.OPENTOKEN_PLAYWRIGHT_MODULE){
+    const {chromium}=await import(process.env.OPENTOKEN_PLAYWRIGHT_MODULE);
+    const browser=await chromium.launch({channel:process.env.OPENTOKEN_CHROME_CHANNEL});
+    try{
+      for(const width of [1360,390]){
+        const ctx=await browser.newContext({viewport:{width,height:844},isMobile:width===390,hasTouch:width===390});
+        try{
+          const headers={origin:base};
+          assert.equal((await ctx.request.post(base+'/api/session/login',{headers,data:{email:'pilot-a@example.test',password:'fixture-test-password'}})).status(),200);
+          const page=await ctx.newPage();
+          await page.goto(base+'/dashboard');
+          const sidebar=page.locator('nav[aria-label="控制台"]');
+          if(width===390){
+            await page.getByText('顶部链接',{exact:true}).click();
+            await page.locator('.site-links-mobile').getByRole('link',{name:'常见问题',exact:true}).waitFor();
+          }else await page.locator('.site-links').getByRole('link',{name:'常见问题',exact:true}).waitFor();
+          assert.equal(await sidebar.locator('a[href="/usage"]').count(),0);
+          assert.equal(await sidebar.locator('a').first().getAttribute('href'),'/status');
+          await page.goto(base+'/faq');
+          await page.getByText('Fixture FAQ',{exact:true}).click();
+          await page.getByText('Literal <b>not HTML</b>',{exact:true}).waitFor();
+          assert.equal(await page.locator('main b').count(),0);
+          await page.goto(base+'/status');
+          await page.getByText('Fixture maintenance notice',{exact:true}).waitFor();
+          await page.getByText('平台健康检查正常',{exact:true}).waitFor();
+          await page.goto(base+'/api-lines');
+          await page.getByText('Fixture direct route',{exact:true}).waitFor();
+          await page.getByText(base+'/v1',{exact:true}).waitFor();
+          await page.getByText(browserIngress?'http://127.0.0.1:'+browserIngress.address().port+'/v1':'可信 Worker 入口',{exact:true}).waitFor();
+          assert.ok(await page.locator('body').evaluate(body=>body.scrollWidth<=innerWidth));
+        }finally{await ctx.close();}
+      }
+    }finally{await browser.close();}
+  }
+  assert.equal((await publish(initial.settings,saved.data.version)).status,200);
+});

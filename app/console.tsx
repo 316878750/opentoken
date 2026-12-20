@@ -1,5 +1,6 @@
 'use client';
 
+import type {ApiLine} from '@/lib/console-settings';
 import {ThemeSwitch,Glyph} from './workbench';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { CallBucket, DashboardTrend, TrendGranularity, UsageDay } from '@/lib/reports';
@@ -120,7 +121,7 @@ export function Login({selection,pricingModel}:{selection?:CatalogSelection;pric
         setNotice('验证器已解除，恢复码已失效。请重新登录并绑定新的验证器。');return;}
       if(!result.ok)throw new Error('login incomplete');
       const destination = new URLSearchParams(location.search).get('redirect');
-      const destinations = ['/dashboard','/pricing','/keys','/usage','/redeem','/help','/admin','/admin/channels','/admin/monitor','/admin/models',
+      const destinations = ['/dashboard','/pricing','/keys','/usage','/redeem','/help','/faq','/api-lines','/status','/admin','/admin/channels','/admin/monitor','/admin/models',
         '/admin/users','/admin/model-discount','/admin/invoices','/admin/settings','/admin/login-logs','/admin/operation-logs','/security'];
       location.replace(destination==='/pricing' && pricingModel ? pricingPath(pricingModel) : destination==='/help' && selection ? helpPath(selection) : destination==='/keys' && selection ? guidePath(selection) :
         destination && destinations.includes(destination) ? destination : '/dashboard');
@@ -435,16 +436,17 @@ function ClientImport({endpoint,rate,apiKey}:{endpoint:string;rate:Rate;apiKey:G
   </div>;
 }
 
-export function IntegrationHelp({selection}:{selection?:CatalogSelection}) {
+export function IntegrationHelp({selection,lines=[]}:{selection?:CatalogSelection;lines?:ApiLine[]}) {
   const catalog=useData<{rates:Rate[]}>('/api/catalog');
   const options=useData<KeyOptions>('/api/keys/options');
   const [choice,setChoice]=useState(selection?selection.groupId+'/'+selection.model:'');
   const [endpoint,setEndpoint]=useState('');
+  const [lineId,setLineId]=useState('direct');
   useEffect(()=>setEndpoint(location.origin+'/v1'),[]);
   const rates=catalog.data?.rates??[];
   const selected=choice?rates.find(r=>r.groupId+'/'+r.model===choice):rates[0];
   const boundKey=options.data?.active.find(k=>k.id===selection?.keyId && k.groupId===selected?.groupId);
-  const exampleEndpoint=selection?.keyId && !boundKey ? '' : boundKey?.ipRestricted ? options.data?.ingressBaseUrl : endpoint;
+  const exampleEndpoint=selection?.keyId && !boundKey ? '' : boundKey?.ipRestricted ? options.data?.ingressBaseUrl : (lineId==='trusted'?lines.find(line=>line.id==='trusted')?.url:endpoint);
   return <><Heading title="接入帮助" description="选定模型和分组，运行一次调用，再按请求编号核对账单。"/>
     <section className="panel connection-guide"><h2>选择模型与分组</h2>
       <ErrorNote error={catalog.error}/>
@@ -461,7 +463,10 @@ export function IntegrationHelp({selection}:{selection?:CatalogSelection}) {
       </> : <p>当前没有可用模型。</p> : !catalog.error && <p>正在读取模型目录…</p>}
     </section>
     {selected && exampleEndpoint && <section className="panel connection-guide"><h2>运行调用示例</h2>
-      <CallExample key={selected.groupId+'/'+selected.model} rate={selected} endpoint={exampleEndpoint} initialLanguage="cURL"/></section>}
+      {!boundKey?.ipRestricted&&lines.length>1&&<label>调用线路<select value={lineId} onChange={e=>setLineId(e.target.value)}>
+        {lines.map(line=><option key={line.id} value={line.id}>{line.label}</option>)}
+      </select></label>}
+      <CallExample key={selected.groupId+'/'+selected.model+'/'+exampleEndpoint} rate={selected} endpoint={exampleEndpoint} initialLanguage="cURL"/></section>}
     {selected && selection?.keyId && options.data && !exampleEndpoint && <p>所选密钥或可信 API 入口不可用，请返回密钥列表核对。</p>}
     <section className="panel"><h2>查账与错误处理</h2>
       <p>在<a href="/usage">使用记录</a>输入网关返回的请求 ID。已结算请求的预占减去释放金额，等于<a href="/redeem">钱包流水</a>中同编号的扣款。</p>

@@ -1,6 +1,7 @@
 'use client';
 
 import {useEffect,useState} from 'react';
+import type {ConsoleSettings} from '@/lib/console-settings';
 import {Glyph,SiteBar} from './workbench';
 import {useRouter} from 'next/navigation';
 import {maxPriceMicros,pricedModels,priceFields,priceLabels,type MarketModel,type PriceField} from '@/lib/market-catalog';
@@ -61,7 +62,7 @@ function Comparison({models,remove}:{models:MarketModel[];remove:(id:string)=>vo
   </section>;
 }
 
-export function Market({models,origin=''}:{models:MarketModel[]|null;origin?:string}) {
+export function Market({models,origin='',top}:{models:MarketModel[]|null;origin?:string;top?:ConsoleSettings['top']}) {
   const router=useRouter();
   const [query,setQuery]=useState('');
   const [view,setView]=useState<'grid'|'list'>('grid');
@@ -116,7 +117,7 @@ export function Market({models,origin=''}:{models:MarketModel[]|null;origin?:str
     catch{setCopyNotice('请选中接入地址后手动复制。');}
   }
   return <div className="market">
-    <SiteBar area="market"/>
+    <SiteBar area="market" top={top}/>
     <main className="market-main">
       <div className="market-intro"><div><h1>大模型广场</h1><p>比较模型能力与标准价格。登录后可查看分组报价并获取调用示例。</p></div>
         {models && <ContextWindows models={models}/>}</div>

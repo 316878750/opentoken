@@ -1,6 +1,7 @@
 'use client';
 
 import {useEffect,useState,type ReactNode} from 'react';
+import {consoleSettingsDefaults,topLabels,type ConsoleSettings} from '@/lib/console-settings';
 import {NavigationMenu} from './navigation-menu';
 
 export function Glyph({path}:{path:string}){
@@ -21,14 +22,14 @@ export function ThemeSwitch(){
   </button>;
 }
 
-export function SiteBar({area,role}:{area:'market'|'console'|'admin';role?:string}){
+export function SiteBar({area,role,top}:{area:'market'|'console'|'admin';role?:string;top?:ConsoleSettings['top']}){
+  const links=(top??consoleSettingsDefaults.top).filter(item=>item.visible).map(({id})=><a key={id} aria-current={
+    (area==='market'&&id==='market')||(area==='console'&&id==='dashboard')?'page':undefined}
+    href={id==='market'?'/':'/'+id}>{topLabels[id]}</a>);
   return <header className="site-bar">
     <a className="brand" href="/" aria-label="OpenToken 大模型广场">OpenToken</a>
-    <div className="site-links">
-      <a aria-current={area==='market'?'page':undefined} href="/">模型广场</a>
-      <a aria-current={area==='console'?'page':undefined} href="/dashboard">控制台</a>
-      <a href="/help">接入帮助</a>
-    </div>
+    <div className="site-links">{links}</div>
+    {!!links.length&&<details className="site-links-mobile"><summary>顶部链接</summary><div>{links}</div></details>}
     <div className="site-actions">
       <ThemeSwitch/>
       {area==='market'?<a className="action primary console-entry" href="/dashboard">进入控制台 <Glyph path="M5 12h14m-6-6 6 6-6 6"/></a>:
@@ -37,12 +38,12 @@ export function SiteBar({area,role}:{area:'market'|'console'|'admin';role?:strin
   </header>;
 }
 
-export function Workbench({role,nav,children}:{role?:string;nav:ReactNode;children:ReactNode}){
+export function Workbench({role,nav,children,top}:{role?:string;nav:ReactNode;children:ReactNode;top?:ConsoleSettings['top']}){
   const [collapsed,setCollapsed]=useState(false);
   useEffect(()=>{try{setCollapsed(localStorage.getItem('ot-sidebar')==='compact')}catch{}},[]);
   const label=collapsed?'展开侧边栏':'收起侧边栏';
   return <div className={'shell workbench '+(role?'admin-shell':'user-shell')} data-admin-entry={role?true:undefined} data-collapsed={collapsed}>
-    <SiteBar area={role?'admin':'console'} role={role}/>
+    <SiteBar area={role?'admin':'console'} role={role} top={top}/>
     <aside>
       <strong className="section-name">{role?'管理员':'用户控制台'}</strong>
       <NavigationMenu>{nav}</NavigationMenu>

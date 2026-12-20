@@ -50,6 +50,10 @@
 }
 .site-bar .brand,.login-brand .brand {margin:0;font-size:20px}
 .site-links {height:100%;gap:26px}
+.site-links-mobile {display:none;position:relative}
+.site-links-mobile>div {position:absolute;z-index:6;top:100%;left:0;min-width:120px;background:var(--zc-color-surface);border:1px solid var(--zc-color-border);border-radius:6px;padding:6px}
+.site-links-mobile a {display:block;padding:7px 10px;white-space:nowrap}
+.site-links-mobile summary {cursor:pointer;white-space:nowrap}
 .site-links a {height:100%;font-weight:550;color:var(--zc-color-text-muted);text-decoration:none;border-bottom:2px solid transparent;padding:2px 2px 0}
 .site-links a:hover,.site-links a[aria-current] {color:var(--zc-color-accent);border-color:currentColor}
 .site-actions {margin-left:auto;gap:10px}
@@ -114,6 +118,7 @@ button.theme-switch {display:inline-grid;place-items:center;width:34px;padding:0
 @media(max-width:44rem){
   .site-bar .console-entry svg {display:none}
   .site-links,.role-name {display:none}
+  .site-links-mobile {display:block}
   .site-bar .brand {font-size:18px}
   .site-bar,.site-actions {gap:6px}
   .site-bar button,.site-bar .action {min-height:40px}

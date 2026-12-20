@@ -1,4 +1,5 @@
 import {headers} from 'next/headers';
+import {consoleDisplay} from '@/lib/admin-console-settings';
 import {displayEntries} from '@/lib/admin-directory';
 import { catalog } from '@/lib/gateway';
 import { marketCatalog } from '@/lib/market-catalog';
@@ -20,7 +21,8 @@ async function siteOrigin(){
 
 export default async function Home() {
   try {
-    return <Market origin={await siteOrigin()} models={marketCatalog(await catalog(),await displayEntries(true))}/>;
+    const [origin,rates,entries,settings]=await Promise.all([siteOrigin(),catalog(),displayEntries(true),consoleDisplay()]);
+    return <Market origin={origin} models={marketCatalog(rates,entries)} top={settings.top}/>;
   } catch {
     return <Market origin="" models={null}/>;
   }

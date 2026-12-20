@@ -30,6 +30,9 @@ async function checkDatabase() {
     has_column_privilege(to_regclass('gateway.models'),'admin_managed','SELECT') AND
     has_column_privilege(to_regclass('gateway.channel_probes'),'cache_usage_verified','UPDATE') AND
     has_function_privilege(to_regprocedure('gateway.group_terms(uuid)'),'EXECUTE') AND
+    has_function_privilege(to_regprocedure('gateway.console_settings()'),'EXECUTE') AND
+    has_function_privilege(to_regprocedure('gateway.console_settings_admin(uuid)'),'EXECUTE') AND
+    has_function_privilege(to_regprocedure('gateway.console_settings_publish(uuid,uuid,integer,jsonb,text,boolean)'),'EXECUTE') AND
     has_function_privilege(to_regprocedure('gateway.model_runtime(uuid)'),'EXECUTE') AND
     has_function_privilege(to_regprocedure('gateway.model_runtime_admin(uuid)'),'EXECUTE') AND
     has_function_privilege(to_regprocedure('gateway.model_runtime_publish(uuid,uuid,uuid,integer,jsonb,text,boolean)'),'EXECUTE') AND

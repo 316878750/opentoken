@@ -34,6 +34,7 @@ function Workspace({initial}:{initial:PricingPage}){
   const [group,choose]=useState(initial.groups.find(g=>g.code==='pilot')?.code??initial.groups[0]?.code??'');
   const [query,search]=useState(''),[picked,select]=useState(''),[checked,check]=useState<string[]>([]);
   const [confirmation,confirm]=useState<Change|null>(null);
+  const [adding,setAdding]=useState(false);
   const [busy,wait]=useState(false),[error,fail]=useState(''),[notice,tell]=useState('');
   const [quotes,importQuotes]=useState<Quote[]|null>(null);
   const [revision,bump]=useState(0);
@@ -68,7 +69,6 @@ function Workspace({initial}:{initial:PricingPage}){
         const payload=['group-state','state'].includes(change.operation)?{...change.payload,reason}:change.payload;
         await api('/api/admin/models/'+change.operation,{method:'POST',body:JSON.stringify(payload)});
         if(change.operation==='group-create')choose(String(payload.code));
-        if(change.operation==='create'){select(String(payload.code));search('');show(2);}
       }else{
         await api(endpoint,{method:'POST',body:JSON.stringify({expectedVersion:page.version,reason,...change})});
       }
@@ -77,6 +77,22 @@ function Workspace({initial}:{initial:PricingPage}){
     }catch(e){fail(message(e));}finally{wait(false);}
   }
   function propose(c:Change){fail('');tell('');confirm(c);}
+  async function addModel(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(busy)return;
+    const code=String(new FormData(event.currentTarget).get('code')??'').trim();
+    if(!/^[a-z0-9][a-z0-9-]{0,63}$/.test(code)){
+      fail('模型代号须以小写字母或数字开头，可包含连字符，最多 64 个字符。');return;
+    }
+    wait(true);fail('');tell('');
+    try{
+      await api('/api/admin/models/create',{method:'POST',
+        body:JSON.stringify({code,maxContextTokens:8192,maxOutputTokens:128})});
+      setAdding(false);select(code);search('');show(2);
+      tell('已添加 '+code+'，可为当前分组补录价格。');
+      await reload();
+    }catch(e){fail(message(e));}finally{wait(false);}
+  }
   function publish(rates:PriceEdit[]){
     if(!rates.length||rates.length>50){fail('每次可发布 1–50 条费率。');return;}
     propose({title:'发布模型定价',body:{rates},lines:rates.map(r=>{
@@ -100,18 +116,16 @@ function Workspace({initial}:{initial:PricingPage}){
         <label>搜索模型名称<input type="search" value={query} placeholder="输入模型代号" onChange={e=>{search(e.target.value);check([]);}}/></label>
       </>}
       <span className="muted">分组与工具规则 v{page.version}{!writable?' · 只读':''}</span>
+      {writable&&(tab===0||tab===2)&&<button type="button" className="primary" disabled={busy}
+        onClick={()=>{fail('');tell('');setAdding(true);}}>添加模型</button>}
       <button disabled={busy} onClick={()=>{reset();void reload().catch(e=>fail(message(e)));}}>重新加载定价</button>
     </div>
-    {!confirmation&&<ActionFeedback busy={busy} error={error} message={notice}/>}
+    {!confirmation&&!adding&&<ActionFeedback busy={busy} error={error} message={notice}/>}
     {(tab===0||tab===2)&&<>
       <div className="price-note">输入 / 缓存读取 / 输出，单位为美元／百万 Token。{tab===2?'当前分组补价成功后，模型会移出本页。':'模型按量计费，调整售价不会修改供应商地址和路由。'}</div>
       <div className="price-columns">
         <section>
-          <div className="actions"><strong>{models.length} 个模型</strong>{writable&&<details><summary>添加模型</summary>
-            <form onSubmit={e=>{e.preventDefault();const code=String(new FormData(e.currentTarget).get('code'));
-              propose({title:'添加模型',lines:[code+' · 下架草稿，默认上下文 8192，最大输出 128'],body:{operation:'create',payload:{code,maxContextTokens:8192,maxOutputTokens:128}}});}}>
-              <label>模型代号<input required name="code" pattern="[a-z0-9][a-z0-9\\-]*" maxLength={64}/></label><button>添加到未定价列表</button>
-            </form></details>}</div>
+          <div className="actions"><strong>{models.length} 个模型</strong></div>
           <div className="model-choices">{models.map(m=>{
             const r=current(m);
             return <div key={m.code} data-active={selected?.code===m.code}>
@@ -141,6 +155,16 @@ function Workspace({initial}:{initial:PricingPage}){
       {writable&&<button className="primary" disabled={!toApply.length} onClick={()=>publish(toApply)}>应用同步（{toApply.length}）</button>}
     </section>}
     {tab===4&&<Tools key={revision} page={page} propose={propose}/>}
+    {adding&&<Drawer title="添加模型" busy={busy} onClose={()=>{setAdding(false);fail('');}}>
+      <form className="panel" onSubmit={addModel}>
+        <label>模型名称<input name="code" required maxLength={64} autoComplete="off" spellCheck={false}
+          placeholder="输入模型名称，例如 gpt-4.1 对应的网关代号 gpt-4-1"/></label>
+        <p className="muted">新模型保存为下架草稿。可在当前分组补录价格，随后配置渠道和上架。</p>
+        <ActionFeedback busy={busy} error={error}/>
+        <div className="actions"><button type="button" disabled={busy} onClick={()=>{setAdding(false);fail('');}}>取消</button>
+          <button className="primary" disabled={busy}>确定</button></div>
+      </form>
+    </Drawer>}
     {confirmation&&<Drawer title={confirmation.title} badge="确认" busy={busy} onClose={()=>{confirm(null);fail('');}}>
       <form className="panel" onSubmit={save}><h2>保存预览</h2>
         {confirmation.lines.map((s,i)=><p key={i}>{s}</p>)}

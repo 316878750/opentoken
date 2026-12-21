@@ -14,6 +14,7 @@ const path='/api/admin/channels';
 const valid=/^[A-Za-z0-9][\w./:@-]{0,127}$/;
 const unique=(items:string[])=>[...new Set(items)];
 const split=(s:string)=>unique(s.trim().split(/[,，\s]+/).filter(Boolean));
+const officialEndpoint='https://api.openai.com/v1';
 const send=<T,>(url:string,input:object)=>api<T>(path+url,{method:'POST',body:JSON.stringify(input),signal:AbortSignal.timeout(30000)});
 
 function Tags({title,values,options,placeholder,change}:{title:string;values:string[];options:string[];placeholder:string;change:(v:string[])=>void}){
@@ -40,8 +41,9 @@ function Tags({title,values,options,placeholder,change}:{title:string;values:str
 
 export function ChannelEditor({data,editing,initial,close,refresh,saved}:Props){
   const options=data.options??[];
-  const catalog=unique(options.map(o=>o.model));
-  const availableGroups=unique(options.map(o=>o.group));
+  const enabledGroups=data.groups??unique(options.map(o=>o.group));
+  const availableGroups=unique([...enabledGroups,...(initial.selection?.groups??[]),...initial.bindings.map(b=>b.group)]);
+  const catalog=unique(options.filter(o=>availableGroups.includes(o.group)).map(o=>o.model));
   const [draft,set]=useState(initial);
   const [models,setModels]=useState(initial.selection?.models??unique(initial.bindings.map(b=>b.model)));
   const [groups,setGroups]=useState(initial.selection?.groups??(initial.bindings.length?unique(initial.bindings.map(b=>b.group)):availableGroups.includes('pilot')?['pilot']:availableGroups.slice(0,1)));
@@ -59,7 +61,7 @@ export function ChannelEditor({data,editing,initial,close,refresh,saved}:Props){
   const [more,showMore]=useState(false);
   const [direct,register]=useState(!initial.credentialRef);
   const [added,remember]=useState<Credential>();
-  const [type,choose]=useState('compatible');
+  const [type,choose]=useState<'auto'|'compatible'|'official'>('auto');
   const [address,locate]=useState('');
   const [batch,multiple]=useState(false);
   const key=useRef<HTMLInputElement>(null),keys=useRef<HTMLTextAreaElement>(null);
@@ -67,32 +69,37 @@ export function ChannelEditor({data,editing,initial,close,refresh,saved}:Props){
   const [busy,wait]=useState(false),[error,fail]=useState(''),[notice,info]=useState('');
   const credentials=added?[added,...(data.credentials??[]).filter(c=>c.ref!==added.ref)]:data.credentials??[];
   const selected=credentials.find(c=>c.ref===draft.credentialRef);
-  const official=(direct?type:selected?.type)==='official';
+  const baseUrl=address.trim();
+  const official=direct?type==='official'||(type==='auto'&&(!baseUrl||/^https:\/\/api\.openai\.com(?:\/v1(?:\/chat\/completions)?)?\/*$/i.test(baseUrl))):selected?.type==='official';
   const org=draft.organization?.trim()||undefined;
   const tokenField=official?'max_completion_tokens':'max_tokens';
   const redirects=new Map(pairs);
   const known=(id:string)=>options.find(o=>o.model===id)??options.find(o=>o.upstreamModel===id);
-  const bindings:Route[]=[];
   const [excluded,exclude]=useState(()=>initial.bindings.length?options.filter(o=>models.includes(o.model)&&groups.includes(o.group)&&
     !initial.bindings.some(b=>b.model===o.model&&b.group===o.group)).map(o=>o.model+':'+o.group):[]);
   const combinations=options.filter(o=>models.includes(o.model)&&groups.includes(o.group));
-  for(const id of models)for(const group of groups){
-    const row=options.find(o=>o.model===id&&o.group===group);
-    if(!row||excluded.includes(id+':'+group))continue;
-    const previous=draft.bindings.find(b=>b.model===id&&b.group===group);
-    bindings.push({streaming:false,tokenField,...previous,...row,upstreamModel:redirects.get(id+':'+group)??redirects.get(id)??row.upstreamModel});
+  function makeBindings(selectedModels:string[],mapping:Map<string,string>) {
+    const result:Route[]=[];
+    for(const id of selectedModels)for(const group of groups){
+      const row=options.find(o=>o.model===id&&o.group===group);
+      if(!row||excluded.includes(id+':'+group))continue;
+      const previous=draft.bindings.find(b=>b.model===id&&b.group===group);
+      result.push({streaming:false,tokenField,...previous,...row,upstreamModel:mapping.get(id+':'+group)??mapping.get(id)??row.upstreamModel});
+    }
+    return result;
   }
+  const bindings=makeBindings(models,redirects);
   const unpriced=models.filter(id=>!bindings.some(b=>b.model===id));
   function add(ids:string[]){
     const normalized=ids.map(id=>known(id)?.model??id);
     if(ids.some(id=>!valid.test(id)) || unique([...models,...normalized]).length>100){fail('请检查模型名称，最多选择 100 个模型。');return;}
     setModels(unique([...models,...normalized]));write('');fail('');
   }
-  function parseMap(value:string,allowed=models):[string,string][]{
+  function parseMap(value:string,allowed=models,allowedGroups=groups):[string,string][]{
     const obj=JSON.parse(value);
     if(!obj||typeof obj!=='object'||Array.isArray(obj))throw Error();
     const entries=Object.entries(obj);
-    if(entries.some(([k,v])=>!allowed.some(id=>k===id||groups.some(g=>k===id+':'+g))||typeof v!=='string'||!valid.test(v)))throw Error();
+    if(entries.some(([k,v])=>!allowed.some(id=>k===id||allowedGroups.some(g=>k===id+':'+g))||typeof v!=='string'||!valid.test(v)))throw Error();
     return entries as [string,string][];
   }
   function apply(){
@@ -107,11 +114,11 @@ export function ChannelEditor({data,editing,initial,close,refresh,saved}:Props){
       if(ids.length>100||ids.some((v:unknown)=>typeof v!=='string'||!valid.test(v)))throw Error();
       const g=split(c.group??'');
       if(g.some(id=>!availableGroups.includes(id)))throw Error();
-      const entries=parseMap(typeof c.model_mapping==='string'?c.model_mapping||'{}':JSON.stringify(c.model_mapping??{}),ids);
+      const entries=parseMap(typeof c.model_mapping==='string'?c.model_mapping||'{}':JSON.stringify(c.model_mapping??{}),ids,g.length?g:groups);
       const url=c.base_url??'';
       if(typeof url!=='string'||(url && new URL(url).protocol!=='https:'))throw Error();
       set({...draft,name:c.name.slice(0,80),organization:typeof c.openai_organization==='string'?c.openai_organization:undefined,credentialRef:'',bindings:[]});
-      exclude([]);setHeaders('');setParams('');expect('');setField(undefined);register(true);multiple(false);choose(c.type==='official'?'official':'compatible');locate(url);
+      exclude([]);setHeaders('');setParams('');expect('');setField(undefined);register(true);multiple(false);choose(c.type==='official'?'official':c.type==='compatible'?'compatible':'auto');locate(url);
       if(key.current)key.current.value='';
       operation.current='';receive([]);setModels(unique(ids));if(g.length)setGroups(g);
       map(entries);edit(null);testWith(typeof c.test_model==='string'?c.test_model:'');
@@ -119,11 +126,14 @@ export function ChannelEditor({data,editing,initial,close,refresh,saved}:Props){
     }catch{fail('无法导入。请复制 OpenAI 渠道 JSON，确认名称、模型、映射与本地分组。');}
   }
   function reset(){fail('');info('');operation.current='';receive([]);}
-  function problem(e:unknown){fail(e instanceof ApiError?e.message:'结果待确认，请刷新列表核对后再操作。');}
+  function problem(e:unknown,action:string){
+    fail(e instanceof ApiError?action+'：'+e.message+(e.requestId?'（请求编号 '+e.requestId+'）':''):
+      action+'未确认，请刷新列表核对后重试。');
+  }
   async function credential(secret:string){
     if(!direct)return selected!;
     operation.current ||=crypto.randomUUID();
-    const entry=await send<Credential>('/credentials',{type,operationId:operation.current,apiKey:secret,baseUrl:official?'':address.trim()});
+    const entry=await send<Credential>('/credentials',{type:official?'official':'compatible',operationId:operation.current,apiKey:secret,baseUrl:official?'':baseUrl});
     operation.current='';
     if(!batch){
       if(key.current)key.current.value='';
@@ -134,8 +144,15 @@ export function ChannelEditor({data,editing,initial,close,refresh,saved}:Props){
   function ready(){
     fail('');info('');
     if(org&&!/^org-[\w-]{1,100}$/.test(org)){fail('请核对组织 ID，应以 org- 开头。');return false;}
-    if(direct?(!(batch?keys:key).current?.value.trim()||(!official&&!address.trim())):!selected?.available){
-      fail('请填写密钥和 API 地址，或选择已登记的密钥。');return false;
+    if(direct?!(batch?keys:key).current?.value.trim():!selected?.available){
+      fail(direct?'请输入供应商密钥。':'请选择可用的已登记密钥。');return false;
+    }
+    if(direct&&!official){
+      try{
+        const url=new URL(baseUrl);
+        if(url.protocol!=='https:'||url.username||url.password||url.port||url.search||url.hash||
+          url.hostname==='api.openai.com'||/\/(models|responses)\/*$/i.test(url.pathname))throw Error();
+      }catch{fail('请填写供应商的公网 HTTPS API 地址，可保留 /v1，不能填写模型列表地址或查询参数。');return false;}
     }
     return true;
   }
@@ -147,17 +164,24 @@ export function ChannelEditor({data,editing,initial,close,refresh,saved}:Props){
       const entry=await credential(key.current?.value.trim()??'');
       const result=await send<{models:string[]}>('/discover',{credentialRef:entry.ref,organization:org});
       receive(result.models);info('已获取 '+result.models.length+' 个上游模型，展开模型选择或点「填入相关模型」。');
-    }catch(e){problem(e);}finally{wait(false);}
+    }catch(e){problem(e,'获取模型列表');}finally{wait(false);}
   }
   async function submit(e:FormEvent){
     e.preventDefault();
     if(busy||!ready())return;
-    if(custom.trim()){fail('自定义模型还未填入，请先点「填入」。');return;}
-    if(!models.length&&!test.trim()){fail('请选择模型或填写默认测试模型。');return;}
-    if(manual!==null){fail('请先应用或取消手动编辑的映射。');return;}
-    try{parseMap(JSON.stringify(Object.fromEntries(pairs)));if(redirects.size!==pairs.length)throw Error();}
+    const customIds=split(custom);
+    const selectedModels=unique([...models,...customIds.map(id=>known(id)?.model??id)]);
+    if(customIds.some(id=>!valid.test(id))||selectedModels.length>100){fail('请核对自定义模型 ID，最多选择 100 个模型。');return;}
+    if(!selectedModels.length&&!test.trim()){fail('请选择模型或填写默认测试模型。');return;}
+    let mapping:Map<string,string>;
+    try{
+      const entries=parseMap(manual??JSON.stringify(Object.fromEntries(pairs)),selectedModels);
+      if(manual===null&&entries.length!==pairs.length)throw Error();
+      mapping=new Map(entries);
+    }
     catch{fail('请核对重定向，每个键需对应已选模型或模型:分组，且不可重复。');return;}
-    if(bindings.length>20){fail('每个渠道最多绑定 20 个已定价组合，请减少模型或分组。');return;}
+    const selectedBindings=makeBindings(selectedModels,mapping);
+    if(selectedBindings.length>20){fail('每个渠道最多绑定 20 个已定价组合，请减少模型或分组。');return;}
     let parameters,overrides;
     try{
       parameters=params.trim()?JSON.parse(params):undefined;
@@ -166,28 +190,31 @@ export function ChannelEditor({data,editing,initial,close,refresh,saved}:Props){
       if(Object.keys(parameters??{}).some(k=>!['temperature','top_p','presence_penalty','frequency_penalty','seed'].includes(k))||
         Object.keys(overrides??{}).some(k=>!['OpenAI-Project','X-Title'].includes(k)))throw Error();
     }catch{fail('请核对高级设置中的 JSON 格式和支持的字段。');return;}
-    const model=test.trim()||models[0];
-    const route=bindings.find(b=>b.model===model||b.upstreamModel===model);
-    const upstreamModel=route?.upstreamModel??redirects.get(model)??model;
-    if(!valid.test(upstreamModel)){fail('请核对默认测试模型 ID。');return;}
+    const model=test.trim()||selectedModels[0];
+    const route=selectedBindings.find(b=>b.model===model||b.upstreamModel===model);
+    const upstreamModel=route?.upstreamModel??mapping.get(model)??model;
+    if(!valid.test(model)||!valid.test(upstreamModel)||(!route&&expected.trim()&&!valid.test(expected.trim()))){fail('请核对默认测试模型和预期返回模型 ID。');return;}
     const testModel=route?undefined:{upstreamModel,tokenField:testField??tokenField,streaming:initial.testModel?.streaming??false,
       responseModel:expected.trim()||undefined};
     const secrets=batch?(keys.current?.value??'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean):[key.current?.value.trim()??''];
+    if(direct&&secrets.some(secret=>!/^[\x21-\x7e]{1,4096}$/.test(secret))){fail('请只填写密钥本身，去掉 Bearer、空格和换行。');return;}
     if(secrets.length>10||unique(secrets).length!==secrets.length){fail('每次最多 10 个不同的密钥。');return;}
     wait(true);
-    let done=0,last='';
+    let done=0,last='',action='登记供应商密钥';
     try{
       for(const secret of secrets){
+        action='登记供应商密钥';
         const entry=await credential(secret);
+        action='保存渠道草稿';
         const input:Draft={...draft,organization:org,parameters,headers:overrides,autoDisable:draft.autoDisable??true,
-          name:batch?draft.name.slice(0,75)+' '+(done+1):draft.name,credentialRef:entry.ref,bindings,testModel,
-          selection:{models,groups,defaultModel:test.trim()||undefined,redirects:Object.fromEntries(pairs)}};
+          name:batch?draft.name.trim().slice(0,75)+' '+(done+1):draft.name.trim(),credentialRef:entry.ref,bindings:selectedBindings,testModel,
+          selection:{models:selectedModels,groups,defaultModel:test.trim()||undefined,redirects:Object.fromEntries(mapping)}};
         const result=await send<{id:string}>(editing?'/'+editing+'/versions':'',input);
         last=result.id;done++;
         if(batch&&keys.current)keys.current.value=secrets.slice(done).join('\n');
       }
       saved(last,'已保存 '+done+' 个渠道草稿。测试通过后可手动启用已定价的绑定。');
-    }catch(e){problem(e);if(batch){info('已完成 '+done+' 个，已停止。请核对列表后再提交剩余密钥。');refresh();}}
+    }catch(e){problem(e,action);if(batch){info('已完成 '+done+' 个，已停止。请核对列表后再提交剩余密钥。');refresh();}}
     finally{wait(false);}
   }
   const choices=unique([...discovered.map(id=>known(id)?.model??id),...catalog]);
@@ -202,8 +229,8 @@ export function ChannelEditor({data,editing,initial,close,refresh,saved}:Props){
             <rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M6 7.5h3M6 16.5h3"/></svg>
           <div><h2>核心配置</h2><small>创建渠道所需的基本信息</small></div>
         </div>
-        <label><b>类型</b><select aria-label="供应商类型" disabled={!direct} value={direct?type:selected?.type??'compatible'} onChange={e=>{reset();choose(e.target.value);}}>
-          <option value="compatible">OpenAI（兼容接口）</option><option value="official">OpenAI 官方</option></select></label>
+        <label><b>类型</b><select aria-label="供应商类型" disabled={!direct} value={direct?type:selected?.type??'compatible'} onChange={e=>{reset();choose(e.target.value as typeof type);}}>
+          <option value="auto">OpenAI</option><option value="compatible">OpenAI 兼容接口</option><option value="official">OpenAI 官方</option></select></label>
         <label><b>名称</b><input aria-label="名称" required placeholder="请为渠道命名" maxLength={80} value={draft.name} onChange={e=>set({...draft,name:e.target.value})}/></label>
         <div>
           <div className="line"><b>密钥</b>
@@ -220,9 +247,9 @@ export function ChannelEditor({data,editing,initial,close,refresh,saved}:Props){
         </div>
         <label>组织<input value={draft.organization??''} onChange={e=>{receive([]);set({...draft,organization:e.target.value});}} placeholder="请输入组织 org-xxx"/>
           <small>可选，留空使用默认组织。</small></label>
-        <label>API 地址<input aria-label="供应商 API 地址" type="url" disabled={!direct||official} value={!direct?selected?.endpoint??'':official?'https://api.openai.com/v1':address}
+        <label>API 地址<input aria-label="供应商 API 地址" type="url" disabled={!direct||type==='official'} value={!direct?selected?.endpoint??'':type==='official'?officialEndpoint:address}
           onChange={e=>{reset();locate(e.target.value);}} placeholder="https://api.example.com"/>
-          <small>{direct?'公网 HTTPS 根地址自动补 /v1，也可填含 /v1 的地址或完整 /chat/completions 路径。':'实际请求地址'}</small></label>
+          <small>{direct?'OpenAI 可留空使用官方地址。兼容接口请填公网 HTTPS 地址，根地址会自动补 /v1。':'实际请求地址'}</small></label>
         <div><b>模型</b>
           <Tags title="模型" values={models} options={choices} placeholder="请选择该渠道所支持的模型" change={setModels}/>
           <div className="line">

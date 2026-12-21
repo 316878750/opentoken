@@ -27,6 +27,7 @@ type Version = Options & {id:string;name:string;type:string;bindings:(Pair & Par
   publishedAt:string|null;endpoint?:string|null;credentialAvailable?:boolean;credentialRef?:string;policy?:Policy;testModel?:TestModel};
 export type Channel = {id:string;enabled:boolean;autoDisabledAt?:string|null;active:Version|null;draft:Version|null;history:Version[]};
 export type ChannelData = {items:Channel[];canWrite:boolean;options?:(Pair & {upstreamModel:string})[];credentials?:Credential[];
+  groups?:string[];
   legacy?:(Pair & {status:'managed'|'ready'|'mismatch';credentialRegistered:boolean})[];
   tags?:{tag:string;count:number}[];policyExecution?:'weighted_failover'};
 type BulkAction = 'test'|'enable'|'disable';

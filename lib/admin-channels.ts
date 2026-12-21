@@ -252,14 +252,15 @@ export async function listChannels(userId:string) {
       history:canWrite ? versions.filter(version=>version.publishedAt) : []};
   });
   if (!canWrite) return {items,canWrite};
-  const {rows:pairs} = await db.query<{model:string;group:string;managed:boolean;upstreamModel:string;context:number;output:number;
+  const [{rows:pairs},{rows:groups}] = await Promise.all([db.query<{model:string;group:string;managed:boolean;upstreamModel:string;context:number;output:number;
     inputRate:string;cacheRate:string;outputRate:string;multiplier:number}>(`SELECT m.code AS model,g.code AS "group",
     EXISTS (SELECT 1 FROM gateway.channel_routes cr WHERE cr.model_id=m.id AND cr.group_id=g.id) AS managed,
     m.upstream_model AS "upstreamModel",m.max_context_tokens AS context,m.max_output_tokens AS output,
     r.input_micros_per_mtok::text AS "inputRate",r.cached_input_micros_per_mtok::text AS "cacheRate",
     r.output_micros_per_mtok::text AS "outputRate",r.multiplier_bps AS multiplier
     FROM gateway.model_rates r JOIN gateway.models m ON m.id=r.model_id JOIN gateway.pricing_groups g ON g.id=r.group_id
-    WHERE r.closed_at IS NULL AND m.code<>$1 ORDER BY m.code,g.code`,[mockModel]);
+    WHERE r.closed_at IS NULL AND m.code<>$1 ORDER BY m.code,g.code`,[mockModel]),
+    db.query<{code:string}>('SELECT code FROM gateway.pricing_groups WHERE enabled ORDER BY code')]);
   const legacy = resolveLiveUpstreams().flatMap(provider=>provider.groups.map(group=>{
     const stored = pairs.find(pair=>pair.model===provider.alias && pair.group===group.code);
     const matches = stored && stored.upstreamModel===provider.model && stored.context===provider.maxContextTokens &&
@@ -273,7 +274,7 @@ export async function listChannels(userId:string) {
     const current = row.versions.find(version=>version.id===(row.active_version_id ?? row.draft_version_id)) ?? row.versions.find(version=>version.id===row.draft_version_id);
     return current?.config.tag;
   }));
-  return {items,canWrite,options,credentials:registry.map(({ref,type,endpoint,fingerprint})=>({ref,type,endpoint,available:!!fingerprint})),
+  return {items,canWrite,options,groups:groups.map(g=>g.code),credentials:registry.map(({ref,type,endpoint,fingerprint})=>({ref,type,endpoint,available:!!fingerprint})),
     legacy,tags,policyExecution:'weighted_failover'};
 }
 
